@@ -193,11 +193,14 @@ model StoredFile {
  uploaderId BigInt @map("uploader_id")
  memoId BigInt? @map("memo_id")
  opinionId BigInt? @map("opinion_id")
+ chatMessageId BigInt? @map("chat_message_id")
  createdAt DateTime @default(now()) @map("created_at")
  memo Memo? @relation(fields:[memoId], references:[id], onDelete:Cascade)
  opinion MemoOpinion? @relation(fields:[opinionId], references:[id], onDelete:Cascade)
+ chatMessage ChatMessage? @relation(fields:[chatMessageId], references:[id], onDelete:Cascade)
  @@index([memoId])
  @@index([opinionId])
+ @@index([chatMessageId])
  @@map("files")
 }
 model ApprovalTemplate {
@@ -281,6 +284,7 @@ model ChatMessage {
  createdAt DateTime @default(now()) @map("created_at")
  room ChatRoom @relation(fields:[roomId], references:[id], onDelete:Cascade)
  sender User @relation(fields:[senderId], references:[id], onDelete:Restrict)
+ files StoredFile[]
  @@index([roomId,createdAt])
  @@map("chat_messages")
 }
