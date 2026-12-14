@@ -180,6 +180,7 @@ model MemoOpinion {
  updatedAt DateTime @updatedAt @map("updated_at")
  memo Memo @relation(fields:[memoId], references:[id], onDelete:Cascade)
  author User @relation(fields:[authorId], references:[id], onDelete:Restrict)
+ files StoredFile[]
  @@index([memoId,createdAt])
  @@map("memo_opinions")
 }
@@ -191,9 +192,12 @@ model StoredFile {
  size BigInt
  uploaderId BigInt @map("uploader_id")
  memoId BigInt? @map("memo_id")
+ opinionId BigInt? @map("opinion_id")
  createdAt DateTime @default(now()) @map("created_at")
  memo Memo? @relation(fields:[memoId], references:[id], onDelete:Cascade)
+ opinion MemoOpinion? @relation(fields:[opinionId], references:[id], onDelete:Cascade)
  @@index([memoId])
+ @@index([opinionId])
  @@map("files")
 }
 model ApprovalTemplate {
