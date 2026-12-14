@@ -1,0 +1,112 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserStatus { PENDING APPROVED REJECTED SUSPENDED WITHDRAWN }
+enum RoleCode { SUPER_ADMIN COMPANY_ADMIN DEPARTMENT_HEAD TEAM_LEADER MEMBER SERVER_ADMIN }
+
+model User {
+  id           BigInt     @id @default(autoincrement())
+  username     String     @unique @db.VarChar(80)
+  passwordHash String     @map("password_hash") @db.VarChar(255)
+  displayName  String     @map("display_name") @db.VarChar(100)
+  email        String?    @unique @db.VarChar(190)
+  status       UserStatus @default(PENDING)
+  createdAt    DateTime   @default(now()) @map("created_at")
+  updatedAt    DateTime   @updatedAt @map("updated_at")
+  roles        UserRole[]
+  memos        Memo[]     @relation("MemoAuthor")
+  @@map("users")
+}
+
+model Role {
+  id    Int      @id @default(autoincrement())
+  code  RoleCode @unique
+  name  String   @db.VarChar(80)
+  users UserRole[]
+  @@map("roles")
+}
+
+model UserRole {
+  userId BigInt @map("user_id")
+  roleId Int    @map("role_id")
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role   Role   @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  @@id([userId, roleId])
+  @@map("user_roles")
+}
+
+model Department {
+  id        BigInt   @id @default(autoincrement())
+  name      String   @db.VarChar(120)
+  createdAt DateTime @default(now()) @map("created_at")
+  teams     Team[]
+  @@map("departments")
+}
+
+model Team {
+  id           BigInt     @id @default(autoincrement())
+  departmentId BigInt     @map("department_id")
+  name         String     @db.VarChar(120)
+  department   Department @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  @@index([departmentId])
+  @@map("teams")
+}
+
+model Memo {
+  id         BigInt   @id @default(autoincrement())
+  authorId   BigInt   @map("author_id")
+  title      String   @db.VarChar(200)
+  content    LongText
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+  author     User     @relation("MemoAuthor", fields: [authorId], references: [id], onDelete: Restrict)
+  recipients MemoRecipient[]
+  opinions   MemoOpinion[]
+  @@index([authorId, createdAt])
+  @@map("memos")
+}
+
+model MemoRecipient {
+  id          BigInt    @id @default(autoincrement())
+  memoId      BigInt    @map("memo_id")
+  userId      BigInt    @map("user_id")
+  deliveredAt DateTime  @default(now()) @map("delivered_at")
+  readAt      DateTime? @map("read_at")
+  memo        Memo      @relation(fields: [memoId], references: [id], onDelete: Cascade)
+  @@unique([memoId, userId])
+  @@index([userId, deliveredAt])
+  @@map("memo_recipients")
+}
+
+model MemoOpinion {
+  id        BigInt   @id @default(autoincrement())
+  memoId    BigInt   @map("memo_id")
+  authorId  BigInt   @map("author_id")
+  content   Text
+  createdAt DateTime @default(now()) @map("created_at")
+  memo      Memo     @relation(fields: [memoId], references: [id], onDelete: Cascade)
+  @@index([memoId, createdAt])
+  @@map("memo_opinions")
+}
+
+model AuditLog {
+  id          BigInt   @id @default(autoincrement())
+  actorUserId BigInt?  @map("actor_user_id")
+  action      String   @db.VarChar(120)
+  targetType  String?  @map("target_type") @db.VarChar(80)
+  targetId    String?  @map("target_id") @db.VarChar(100)
+  ipAddress   String?  @map("ip_address") @db.VarChar(45)
+  beforeData  Json?    @map("before_data")
+  afterData   Json?    @map("after_data")
+  requestData Json?    @map("request_data")
+  createdAt   DateTime @default(now()) @map("created_at")
+  @@index([actorUserId, createdAt])
+  @@index([action, createdAt])
+  @@map("audit_logs")
+}
