@@ -60,7 +60,7 @@ export class PlatformController {
     await this.db.notification.create({ data: { userId, type, title, body, targetType, targetId } });
   }
   private async memoAccess(id: bigint, a: Actor) {
-    const memo = await this.db.memo.findFirst({ where: { id, deletedAt: null }, include: { author: { select: { id: true, displayName: true, username: true } }, recipients: { include: { user: { select: { id: true, displayName: true, username: true } } } }, opinions: { include: { author: { select: { id: true, displayName: true } }, files: true }, orderBy: { createdAt: "asc" } }, files: true } });
+    const memo = await this.db.memo.findFirst({ where: { id, deletedAt: null }, include: { author: { select: { id: true, displayName: true, username: true } }, recipients: { include: { user: { select: { id: true, displayName: true, username: true } } } }, opinions: { include: { author: { select: { id: true, displayName: true } }, files: true }, orderBy: { createdAt: "asc" } }, forwards: true, files: true } });
     if (!memo) throw new NotFoundException("메모를 찾을 수 없습니다.");
     const access = memo.authorId === a.id || memo.recipients.some(x => x.userId === a.id) ||
       (memo.departmentId !== null && memo.departmentId === a.departmentId);
@@ -222,8 +222,23 @@ export class PlatformController {
   }
 
   @Get("memos") async memos(@Req() req: Request) {
+    const a = await this.actor(req); const box = String(req.query.box ?? "all");
+    let access: any = { OR: [{ authorId: a.id }, { recipients: { some: { userId: a.id } } }, ...(a.departmentId ? [{ departmentId: a.departmentId }] : [])] };
+    if (box === "received") access = { recipients: { some: { userId: a.id } } };
+    if (box === "sent") access = { authorId: a.id };
+    if (box === "department") access = a.departmentId ? { departmentId: a.departmentId } : { id: -1 };
+    return this.db.memo.findMany({ where: { deletedAt: null, ...access }, include: { author: { select: { displayName: true } }, recipients: { include: { user: { select: { id: true, displayName: true } } } } }, orderBy: { updatedAt: "desc" } });
+  }
+  @Get("memos/trash") async memoTrash(@Req() req: Request) {
     const a = await this.actor(req);
-    return this.db.memo.findMany({ where: { deletedAt: null, OR: [{ authorId: a.id }, { recipients: { some: { userId: a.id } } }, ...(a.departmentId ? [{ departmentId: a.departmentId }] : [])] }, include: { author: { select: { displayName: true } }, recipients: { include: { user: { select: { id: true, displayName: true } } } } }, orderBy: { updatedAt: "desc" } });
+    return this.db.memo.findMany({ where: { deletedAt: { not: null }, OR: [{ authorId: a.id }, ...(this.has(a, "SUPER_ADMIN", "COMPANY_ADMIN") ? [{}] : [])] }, include: { author: { select: { displayName: true } } }, orderBy: { deletedAt: "desc" } });
+  }
+  @Post("memos/:id/restore") async restoreMemo(@Param("id") id: string, @Req() req: Request) {
+    const a = await this.actor(req); const memo = await this.db.memo.findUnique({ where: { id: BigInt(id) } });
+    if (!memo || !memo.deletedAt) throw new NotFoundException();
+    if (memo.authorId !== a.id && !this.has(a, "SUPER_ADMIN", "COMPANY_ADMIN")) throw new ForbiddenException();
+    const row = await this.db.memo.update({ where: { id: BigInt(id) }, data: { deletedAt: null } });
+    await this.audit(req, a, "MEMO_RESTORE", "memo", id); return row;
   }
   @Post("memos") async createMemo(@Body() b: any, @Req() req: Request) {
     const a = await this.actor(req); if (!b.title || !b.content) throw new BadRequestException("제목과 내용을 입력하세요.");
