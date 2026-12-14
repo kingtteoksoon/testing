@@ -51,7 +51,7 @@ export class PlatformController {
     await this.db.notification.create({ data: { userId, type, title, body, targetType, targetId } });
   }
   private async memoAccess(id: bigint, a: Actor) {
-    const memo = await this.db.memo.findFirst({ where: { id, deletedAt: null }, include: { author: { select: { id: true, displayName: true, username: true } }, recipients: { include: { user: { select: { id: true, displayName: true, username: true } } } }, opinions: { include: { author: { select: { id: true, displayName: true } } }, orderBy: { createdAt: "asc" } }, files: true } });
+    const memo = await this.db.memo.findFirst({ where: { id, deletedAt: null }, include: { author: { select: { id: true, displayName: true, username: true } }, recipients: { include: { user: { select: { id: true, displayName: true, username: true } } } }, opinions: { include: { author: { select: { id: true, displayName: true } }, files: true }, orderBy: { createdAt: "asc" } }, files: true } });
     if (!memo) throw new NotFoundException("메모를 찾을 수 없습니다.");
     const access = memo.authorId === a.id || memo.recipients.some(x => x.userId === a.id) ||
       (memo.departmentId !== null && memo.departmentId === a.departmentId);
