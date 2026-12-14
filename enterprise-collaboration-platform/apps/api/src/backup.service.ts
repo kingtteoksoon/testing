@@ -32,12 +32,13 @@ export class BackupService {
         });
         const stream = createWriteStream(path, { mode: 0o600 });
         child.stdout.pipe(stream);
+        stream.on("error", reject);
         let stderr = "";
         child.stderr.on("data", chunk => { stderr += chunk.toString(); });
         child.on("error", reject);
         child.on("close", code => {
-          stream.end();
-          if (code === 0) resolve(); else reject(new Error(stderr || `mysqldump exited with code ${code}`));
+          if (code !== 0) { stream.destroy(); reject(new Error(stderr || `mysqldump exited with code ${code}`)); }
+          else stream.on("finish", resolve);
         });
       });
       const size = BigInt(statSync(path).size);
