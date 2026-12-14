@@ -583,7 +583,7 @@ export class PlatformController {
         { opinion: { memo: memoVisible } },
         { chatMessage: { room: { members: { some: { userId: a.id } } } } }
       ] },
-      include: { memo: { select: { id: true, title: true } }, opinion: { select: { id: true, memo: { select: { id: true, title: true } } } }, chatMessage: { select: { id: true, roomId: true } } },
+      include: { uploader: { select: { id: true, displayName: true } }, memo: { select: { id: true, title: true } }, opinion: { select: { id: true, memo: { select: { id: true, title: true } } } }, chatMessage: { select: { id: true, roomId: true } } },
       orderBy: { createdAt: "desc" }, take: 500
     });
   }
