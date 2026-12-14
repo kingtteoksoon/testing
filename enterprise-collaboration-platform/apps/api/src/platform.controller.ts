@@ -46,7 +46,11 @@ export class PlatformController {
     const session = await this.db.session.findUnique({ where: { tokenHash: this.hash(token) }, include: { user: { include: { roles: { include: { role: true } } } } } });
     if (!session || session.expiresAt < new Date() || session.user.status !== "APPROVED") throw new UnauthorizedException("세션이 만료되었거나 승인되지 않은 계정입니다.");
     const u = session.user;
-    return { id: u.id, username: u.username, displayName: u.displayName, email: u.email, phone: u.phone, status: u.status, roles: u.roles.map(x => x.role.code), departmentId: u.departmentId, teamId: u.teamId };
+    const roles = u.roles.map(x => x.role.code);
+    const isServerOnly = roles.includes("SERVER_ADMIN") && !roles.some(r => ["SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD", "TEAM_LEADER", "MEMBER"].includes(r));
+    const path = req.path ?? "";
+    if (isServerOnly && !path.startsWith("/api/admin") && !path.startsWith("/api/auth")) throw new ForbiddenException("서버 관리자 계정은 기업 업무 데이터에 접근할 수 없습니다.");
+    return { id: u.id, username: u.username, displayName: u.displayName, email: u.email, phone: u.phone, status: u.status, roles, departmentId: u.departmentId, teamId: u.teamId };
   }
   private has(a: Actor, ...roles: string[]) { return a.roles.some(r => roles.includes(r)); }
   private allow(a: Actor, ...roles: string[]) { if (!this.has(a, ...roles)) throw new ForbiddenException("권한이 없습니다."); }
