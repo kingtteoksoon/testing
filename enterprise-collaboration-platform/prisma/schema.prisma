@@ -71,6 +71,8 @@ model User {
  chatMemberships ChatMember[]
  chatMessages ChatMessage[]
  calendarEvents CalendarEvent[] @relation("EventCreator")
+ calendarInvites CalendarParticipant[]
+ calendarReminders CalendarReminder[]
  notifications Notification[]
  auditLogs AuditLog[]
  @@map("users")
@@ -291,6 +293,8 @@ model CalendarEvent {
  location String? @db.VarChar(255)
  createdAt DateTime @default(now()) @map("created_at")
  creator User @relation("EventCreator", fields:[ownerId], references:[id], onDelete:Restrict)
+ participants CalendarParticipant[]
+ reminders CalendarReminder[]
  @@index([startsAt,endsAt,scope])
  @@map("calendar_events")
 }
@@ -329,4 +333,23 @@ model SystemSetting {
  value Json
  updatedAt DateTime @updatedAt @map("updated_at")
  @@map("system_settings")
+}
+model CalendarParticipant {
+ eventId BigInt @map("event_id")
+ userId BigInt @map("user_id")
+ invitedAt DateTime @default(now()) @map("invited_at")
+ event CalendarEvent @relation(fields:[eventId], references:[id], onDelete:Cascade)
+ user User @relation(fields:[userId], references:[id], onDelete:Cascade)
+ @@id([eventId,userId])
+ @@map("calendar_participants")
+}
+model CalendarReminder {
+ id BigInt @id @default(autoincrement())
+ eventId BigInt @map("event_id")
+ userId BigInt @map("user_id")
+ sentAt DateTime @default(now()) @map("sent_at")
+ event CalendarEvent @relation(fields:[eventId], references:[id], onDelete:Cascade)
+ user User @relation(fields:[userId], references:[id], onDelete:Cascade)
+ @@unique([eventId,userId])
+ @@map("calendar_reminders")
 }
