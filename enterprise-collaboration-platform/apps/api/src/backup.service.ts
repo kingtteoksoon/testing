@@ -1,7 +1,7 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { Cron } from "@nestjs/schedule";
 import { spawn } from "child_process";
-import { mkdirSync, statSync, createWriteStream } from "fs";
+import { mkdirSync, statSync, createWriteStream, createReadStream, existsSync } from "fs";
 import { join } from "path";
 import { randomBytes } from "crypto";
 import { PrismaService } from "./prisma.service";
@@ -13,6 +13,27 @@ export class BackupService {
   constructor(private readonly db: PrismaService) {}
   @Cron("0 0 2 * * *")
   async scheduledBackup() { await this.run(); }
+  async restore(backupId: bigint) {
+    const backup = await this.db.backupRecord.findUnique({ where: { id: backupId } });
+    if (!backup || backup.status !== "COMPLETED" || !existsSync(backup.filePath)) throw new Error("Completed backup file not found.");
+    const raw = process.env.DATABASE_URL;
+    if (!raw) throw new Error("DATABASE_URL is missing.");
+    const url = new URL(raw);
+    const database = decodeURIComponent(url.pathname.replace(/^\\//, ""));
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn("mysql", ["-h",url.hostname,"-P",url.port || "3306","-u",decodeURIComponent(url.username),database], {
+        env: { ...process.env, MYSQL_PWD: decodeURIComponent(url.password) }
+      });
+      const input = createReadStream(backup.filePath);
+      input.on("error", reject);
+      input.pipe(child.stdin);
+      let stderr = "";
+      child.stderr.on("data", chunk => { stderr += chunk.toString(); });
+      child.on("error", reject);
+      child.on("close", code => code === 0 ? resolve() : reject(new Error(stderr || `mysql restore exited with code ${code}`)));
+    });
+    return { id: backup.id, filename: backup.filename, restored: true };
+  }
   async run() {
     if (this.running) throw new Error("A backup is already running.");
     this.running = true;
