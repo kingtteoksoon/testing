@@ -498,7 +498,7 @@ export class PlatformController {
     if (!["PERSONAL", "TEAM", "DEPARTMENT", "COMPANY"].includes(scope)) throw new BadRequestException("일정 공개 범위가 올바르지 않습니다.");
     if (scope === "COMPANY") this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN");
     if (scope === "DEPARTMENT") this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD");
-    if (scope === "TEAM") { this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD", "TEAM_LEADER"); if (!a.teamId) throw new BadRequestException("팀에 소속된 계정만 팀 일정을 등록할 수 있습니다."); }
+    if (scope === "TEAM" && !a.teamId) throw new BadRequestException("팀에 소속된 계정만 팀 일정을 등록할 수 있습니다.");
     if (scope === "DEPARTMENT" && !a.departmentId) throw new BadRequestException("부서에 소속된 계정만 부서 일정을 등록할 수 있습니다.");
     if (new Date(b.endsAt) <= new Date(b.startsAt)) throw new BadRequestException("일정 종료 시간은 시작 시간보다 늦어야 합니다.");
     const participantIds: string[] = Array.from(new Set<string>((b.participantIds ?? []).map((x: any) => String(x))));
