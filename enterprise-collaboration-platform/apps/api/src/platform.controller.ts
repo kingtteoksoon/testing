@@ -523,6 +523,12 @@ export class PlatformController {
     const result = await this.backups.run();
     await this.audit(req, a, "BACKUP_CREATE", "backup", String(result.id)); return result;
   }
+  @Post("admin/backups/:id/restore") async restoreBackup(@Param("id") id: string, @Body() b: any, @Req() req: Request) {
+    const a = await this.actor(req); this.allow(a, "SERVER_ADMIN");
+    if (b.confirm !== "RESTORE_DATABASE") throw new BadRequestException("confirm 필드에 RESTORE_DATABASE를 입력해야 합니다.");
+    const result = await this.backups.restore(BigInt(id));
+    await this.audit(req, a, "BACKUP_RESTORE", "backup", id, null, { restored: result.filename }); return result;
+  }
   @Get("admin/backups/:id/download") async downloadBackup(@Param("id") id: string, @Req() req: Request, @Res() res: Response) {
     const a = await this.actor(req); this.allow(a, "SERVER_ADMIN");
     const backup = await this.db.backupRecord.findUnique({ where: { id: BigInt(id) } });
