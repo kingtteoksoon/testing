@@ -7,7 +7,7 @@ import { FileInterceptor } from "@nestjs/platform-express";
 import type { Request, Response } from "express";
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from "crypto";
 import { mkdirSync, writeFileSync, existsSync } from "fs";
-import { join, basename } from "path";
+import { join, basename, extname } from "path";
 import { PrismaService } from "./prisma.service";
 
 type Actor = { id: bigint; username: string; displayName: string; status: string; roles: string[]; departmentId: bigint | null; teamId: bigint | null };
@@ -401,17 +401,35 @@ export class PlatformController {
     const a = await this.actor(req); await this.memoAccess(BigInt(id), a);
     if (!file) throw new BadRequestException("파일이 없습니다.");
     if (file.size > 25 * 1024 * 1024) throw new BadRequestException("파일은 25MB 이하만 업로드할 수 있습니다.");
+    if ([".exe",".dll",".bat",".cmd",".ps1",".sh",".msi",".scr",".com",".vbs",".jar"].includes(extname(file.originalname).toLowerCase()) || file.buffer.subarray(0,2).toString() === "MZ" || file.buffer.subarray(0,4).toString("hex") === "7f454c46") throw new BadRequestException("실행 파일 또는 위험한 형식은 업로드할 수 없습니다.");
     const dir = join(process.env.STORAGE_DIR ?? "storage", "memos", id); mkdirSync(dir, { recursive: true });
     const stored = randomBytes(24).toString("hex") + "-" + basename(file.originalname).replace(/[^\w.\-가-힣]/g, "_");
     writeFileSync(join(dir, stored), file.buffer);
     const row = await this.db.storedFile.create({ data: { originalName: file.originalname, storageName: stored, mimeType: file.mimetype, size: BigInt(file.size), uploaderId: a.id, memoId: BigInt(id) } });
     await this.audit(req, a, "FILE_UPLOAD", "file", String(row.id), null, { name: row.originalName, size: String(row.size) }); return row;
   }
+  @Post("opinions/:id/files") @UseInterceptors(FileInterceptor("file"))
+  async uploadOpinionFile(@Param("id") id: string, @UploadedFile() file: any, @Req() req: Request) {
+    const a = await this.actor(req);
+    const opinion = await this.db.memoOpinion.findUnique({ where: { id: BigInt(id) } });
+    if (!opinion) throw new NotFoundException("의견을 찾을 수 없습니다.");
+    await this.memoAccess(opinion.memoId, a);
+    if (!file) throw new BadRequestException("파일이 없습니다.");
+    if (file.size > 25 * 1024 * 1024) throw new BadRequestException("파일은 25MB 이하만 업로드할 수 있습니다.");
+    if ([".exe",".dll",".bat",".cmd",".ps1",".sh",".msi",".scr",".com",".vbs",".jar"].includes(extname(file.originalname).toLowerCase()) || file.buffer.subarray(0,2).toString() === "MZ" || file.buffer.subarray(0,4).toString("hex") === "7f454c46") throw new BadRequestException("실행 파일 또는 위험한 형식은 업로드할 수 없습니다.");
+    const dir = join(process.env.STORAGE_DIR ?? "storage", "memos", String(opinion.memoId)); mkdirSync(dir, { recursive: true });
+    const stored = randomBytes(24).toString("hex") + "-" + basename(file.originalname).replace(/[^\\w.\\-가-힣]/g, "_");
+    writeFileSync(join(dir, stored), file.buffer);
+    const row = await this.db.storedFile.create({ data: { originalName: file.originalname, storageName: stored, mimeType: file.mimetype, size: BigInt(file.size), uploaderId: a.id, opinionId: opinion.id } });
+    await this.audit(req, a, "OPINION_FILE_UPLOAD", "file", String(row.id)); return row;
+  }
   @Get("files/:id") async downloadFile(@Param("id") id: string, @Req() req: Request, @Res() res: Response) {
     const a = await this.actor(req); const file = await this.db.storedFile.findUnique({ where: { id: BigInt(id) } });
     if (!file) throw new NotFoundException("파일을 찾을 수 없습니다.");
-    if (file.memoId) await this.memoAccess(file.memoId, a);
-    const dir = file.memoId ? join(process.env.STORAGE_DIR ?? "storage", "memos", String(file.memoId)) : process.env.STORAGE_DIR ?? "storage";
+    let parentMemoId = file.memoId;
+    if (file.opinionId) { const opinion = await this.db.memoOpinion.findUnique({ where: { id: file.opinionId } }); if (!opinion) throw new NotFoundException(); parentMemoId = opinion.memoId; }
+    if (parentMemoId) await this.memoAccess(parentMemoId, a);
+    const dir = parentMemoId ? join(process.env.STORAGE_DIR ?? "storage", "memos", String(parentMemoId)) : process.env.STORAGE_DIR ?? "storage";
     const path = join(dir, file.storageName); if (!existsSync(path)) throw new NotFoundException("저장 파일이 존재하지 않습니다.");
     await this.audit(req, a, "FILE_DOWNLOAD", "file", id, null, { name: file.originalName });
     return res.download(path, file.originalName);
