@@ -28,6 +28,7 @@ export default function AppClient() {
   const canServer = roles.includes("SERVER_ADMIN");
   const canDept = roles.includes("DEPARTMENT_HEAD");
   const canTeam = roles.includes("TEAM_LEADER");
+  const isServerOnly = canServer && !roles.some(r=>["SUPER_ADMIN","COMPANY_ADMIN","DEPARTMENT_HEAD","TEAM_LEADER","MEMBER"].includes(r));
   const setField=(k:string,v:any)=>setForm((s:Row)=>({...s,[k]:v}));
   const api=useCallback(async (path:string, init:RequestInit={})=>{
     const res=await fetch(API+path,{...init,credentials:"include",headers:{...(init.body instanceof FormData?{}:{"Content-Type":"application/json"}),...(init.headers??{})}});
@@ -80,7 +81,7 @@ export default function AppClient() {
   const submitForm=async(path:string,body:Row,after?:()=>void)=>{
     const ok=await action(path,"POST",body);if(ok){setForm({});after?.();}
   };
-  const nav=["대시보드","메모","전자결재","채팅","캘린더","조직도","파일","통합 검색","알림", "내 프로필",...(canAdmin?["회원 관리","시스템 설정"]:[]),...((canAdmin||canDept||canTeam)?["조직 관리"]:[]),...(canServer?["서버 관리"]:[])];
+  const nav=isServerOnly?["서버 관리"]:["대시보드","메모","전자결재","채팅","캘린더","조직도","파일","통합 검색","알림","내 프로필",...(canAdmin?["회원 관리","시스템 설정"]:[]),...((canAdmin||canDept||canTeam)?["조직 관리"]:[])];
 
   if(!user) return <main className="authShell"><section className="authCard"><div className="brandMark">EC</div><p className="eyebrow">ENTERPRISE WORKSPACE</p><h1>협업을 하나의 흐름으로</h1><p className="muted">업무 전달부터 결재, 일정, 대화까지 한곳에서 관리합니다.</p>
     <div className="tabs"><button className={authMode==="login"?"chosen":""} onClick={()=>setAuthMode("login")}>로그인</button><button className={authMode==="register"?"chosen":""} onClick={()=>setAuthMode("register")}>회원가입</button></div>
