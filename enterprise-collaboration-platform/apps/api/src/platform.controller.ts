@@ -6,7 +6,8 @@ import {
 import { FileInterceptor } from "@nestjs/platform-express";
 import type { Request, Response } from "express";
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from "crypto";
-import { mkdirSync, writeFileSync, existsSync } from "fs";
+import { mkdirSync, writeFileSync, existsSync, readdirSync, statSync } from "fs";
+import { cpus, freemem, totalmem, uptime } from "os";
 import { join, basename, extname } from "path";
 import { PrismaService } from "./prisma.service";
 import { BackupService } from "./backup.service";
@@ -16,6 +17,13 @@ type Actor = { id: bigint; username: string; displayName: string; status: string
 export class PlatformController {
   constructor(private readonly db: PrismaService, private readonly backups: BackupService) {}
   private hash(v: string) { return createHash("sha256").update(v).digest("hex"); }
+  private directorySize(path: string): number {
+    if (!existsSync(path)) return 0;
+    try { return readdirSync(path, { withFileTypes: true }).reduce((total, entry) => {
+      const full = join(path, entry.name);
+      return total + (entry.isDirectory() ? this.directorySize(full) : statSync(full).size);
+    }, 0); } catch { return 0; }
+  }
   private password(v: string, salt = randomBytes(16).toString("hex")) {
     return salt + ":" + scryptSync(v, salt, 64).toString("hex");
   }
@@ -504,11 +512,15 @@ export class PlatformController {
   }
   @Get("admin/metrics") async metrics(@Req() req: Request) {
     const a = await this.actor(req); this.allow(a, "SERVER_ADMIN");
-    const [users, pendingUsers, memos, approvals, messages, files, logs] = await Promise.all([
+    const [users, pendingUsers, memos, approvals, messages, files, logs, stored, backups, errors] = await Promise.all([
       this.db.user.count(), this.db.user.count({ where: { status: "PENDING" } }), this.db.memo.count({ where: { deletedAt: null } }),
-      this.db.approvalDocument.count(), this.db.chatMessage.count(), this.db.storedFile.count(), this.db.auditLog.count()
+      this.db.approvalDocument.count(), this.db.chatMessage.count(), this.db.storedFile.count(), this.db.auditLog.count(), this.db.storedFile.aggregate({ _sum: { size: true } }),
+      this.db.backupRecord.count(), this.db.systemErrorLog.count()
     ]);
-    return { database: "connected", users, pendingUsers, memos, approvals, messages, files, auditLogs: logs, storageDirectory: process.env.STORAGE_DIR ?? "./storage" };
+    const storageDirectory = process.env.STORAGE_DIR ?? "./storage";
+    return { database: "connected", users, pendingUsers, memos, approvals, messages, files, auditLogs: logs, backups, errors,
+      cpuCores: cpus().length, memoryTotalBytes: totalmem(), memoryFreeBytes: freemem(), uptimeSeconds: uptime(),
+      storageBytes: this.directorySize(storageDirectory), storedFileBytes: String(stored._sum.size ?? 0n), storageDirectory };
   }
 
   @Post("memos/:id/files") @UseInterceptors(FileInterceptor("file"))
