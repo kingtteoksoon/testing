@@ -53,6 +53,12 @@ export class PlatformController {
     return { id: u.id, username: u.username, displayName: u.displayName, email: u.email, phone: u.phone, status: u.status, roles, departmentId: u.departmentId, teamId: u.teamId };
   }
   private has(a: Actor, ...roles: string[]) { return a.roles.some(r => roles.includes(r)); }
+  private async assertApprovedUsers(ids: bigint[]) {
+    const unique = Array.from(new Set<bigint>(ids));
+    if (!unique.length) return;
+    const count = await this.db.user.count({ where: { id: { in: unique }, status: "APPROVED", roles: { none: { role: { code: "SERVER_ADMIN" } } } } });
+    if (count !== unique.length) throw new BadRequestException("승인된 일반 업무 계정만 수신자 또는 참여자로 지정할 수 있습니다.");
+  }
   private allow(a: Actor, ...roles: string[]) { if (!this.has(a, ...roles)) throw new ForbiddenException("권한이 없습니다."); }
   private async audit(req: Request, a: Actor | null, action: string, targetType?: string, targetId?: string, before?: unknown, after?: unknown) {
     await this.db.auditLog.create({ data: {
@@ -275,6 +281,7 @@ export class PlatformController {
   @Post("memos") async createMemo(@Body() b: any, @Req() req: Request) {
     const a = await this.actor(req); if (!b.title || !b.content) throw new BadRequestException("제목과 내용을 입력하세요.");
     const ids: bigint[] = Array.from(new Set<bigint>((b.recipientIds ?? []).map((x: any) => BigInt(x))));
+    await this.assertApprovedUsers(ids);
     const row = await this.db.memo.create({ data: { authorId: a.id, title: String(b.title), content: String(b.content), departmentId: b.departmentId ? BigInt(b.departmentId) : a.departmentId, recipients: { create: ids.map((userId: bigint) => ({ userId })) } }, include: { recipients: true } });
     for (const id of ids) await this.notify(id, "MEMO", "새 메모가 도착했습니다.", row.title, "memo", String(row.id));
     await this.audit(req, a, "MEMO_CREATE", "memo", String(row.id), null, { title: row.title, recipientIds: ids.map(String) }); return row;
@@ -299,6 +306,7 @@ export class PlatformController {
   @Post("memos/:id/recipients") async addRecipients(@Param("id") id: string, @Body() b: any, @Req() req: Request) {
     const a = await this.actor(req); const memo = await this.memoAccess(BigInt(id), a);
     const ids: bigint[] = Array.from(new Set<bigint>((b.userIds ?? []).map((x: any) => BigInt(x))));
+    await this.assertApprovedUsers(ids);
     for (const userId of ids) {
       await this.db.memoRecipient.upsert({ where: { memoId_userId: { memoId: BigInt(id), userId } }, create: { memoId: BigInt(id), userId }, update: {} });
       await this.notify(userId, "MEMO", "전달된 메모가 있습니다.", memo.title, "memo", id);
@@ -307,6 +315,7 @@ export class PlatformController {
   }
   @Post("memos/:id/forward") async forwardMemo(@Param("id") id: string, @Body() b: any, @Req() req: Request) {
     const a = await this.actor(req); const memo = await this.memoAccess(BigInt(id), a); const to = BigInt(b.userId);
+    await this.assertApprovedUsers([to]);
     await this.db.memoRecipient.upsert({ where: { memoId_userId: { memoId: BigInt(id), userId: to } }, create: { memoId: BigInt(id), userId: to }, update: {} });
     await this.db.memoForward.create({ data: { memoId: BigInt(id), fromUserId: a.id, toUserId: to } });
     await this.notify(to, "MEMO", "메모가 재전달되었습니다.", memo.title, "memo", id);
@@ -333,7 +342,8 @@ export class PlatformController {
 
   @Post("approvals") async createApproval(@Body() b: any, @Req() req: Request) {
     const a = await this.actor(req); if (!b.title || !b.content) throw new BadRequestException("문서 제목과 내용을 입력하세요.");
-    const ids = (b.approverIds ?? []).map((x: any) => BigInt(x));
+    const ids: bigint[] = (b.approverIds ?? []).map((x: any) => BigInt(x));
+    await this.assertApprovedUsers(ids);
     const doc = await this.db.approvalDocument.create({ data: { authorId: a.id, title: b.title, content: b.content, templateId: b.templateId ? BigInt(b.templateId) : null, lines: { create: ids.map((approverId: bigint, i: number) => ({ approverId, sequence: i + 1 })) } }, include: { lines: { include: { approver: { select: { displayName: true } } }, orderBy: { sequence: "asc" } } } });
     await this.audit(req, a, "APPROVAL_DRAFT_CREATE", "approval", String(doc.id)); return doc;
   }
@@ -413,7 +423,8 @@ export class PlatformController {
   }
 
   @Post("chats") async createChat(@Body() b: any, @Req() req: Request) {
-    const a = await this.actor(req); const ids = [...new Set([a.id, ...(b.userIds ?? []).map((x: any) => BigInt(x))])];
+    const a = await this.actor(req); const ids: bigint[] = Array.from(new Set<bigint>([a.id, ...(b.userIds ?? []).map((x: any) => BigInt(x))]));
+    await this.assertApprovedUsers(ids);
     const room = await this.db.chatRoom.create({ data: { name: b.name ?? null, createdBy: a.id, isGroup: ids.length > 2, members: { create: ids.map(userId => ({ userId })) } }, include: { members: { include: { user: { select: { id: true, displayName: true } } } } } });
     await this.audit(req, a, "CHAT_CREATE", "chat_room", String(room.id)); return room;
   }
@@ -486,6 +497,7 @@ export class PlatformController {
     if (scope === "TEAM") { this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD", "TEAM_LEADER"); if (!a.teamId) throw new BadRequestException("팀에 소속된 계정만 팀 일정을 등록할 수 있습니다."); }
     if (scope === "DEPARTMENT" && !a.departmentId) throw new BadRequestException("부서에 소속된 계정만 부서 일정을 등록할 수 있습니다.");
     if (new Date(b.endsAt) <= new Date(b.startsAt)) throw new BadRequestException("일정 종료 시간은 시작 시간보다 늦어야 합니다.");
+    await this.assertApprovedUsers((b.participantIds ?? []).map((x: any) => BigInt(x)));
     const row = await this.db.calendarEvent.create({ data: { title: b.title, description: b.description, scope, ownerId: a.id, departmentId: scope === "DEPARTMENT" ? a.departmentId : b.departmentId ? BigInt(b.departmentId) : null, teamId: scope === "TEAM" ? a.teamId : b.teamId ? BigInt(b.teamId) : null, startsAt: new Date(b.startsAt), endsAt: new Date(b.endsAt), location: b.location, participants: { create: (b.participantIds ?? []).map((id: string) => ({ userId: BigInt(id) })) } }, include: { participants: true } });
     for (const participant of row.participants) await this.notify(participant.userId, "CALENDAR", "새 일정에 초대되었습니다.", row.title, "calendar_event", String(row.id));
     await this.audit(req, a, "CALENDAR_CREATE", "calendar_event", String(row.id)); return row;
