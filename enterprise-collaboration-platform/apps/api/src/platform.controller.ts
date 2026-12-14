@@ -152,7 +152,13 @@ export class PlatformController {
     const target = await this.db.user.findUnique({ where: { id: BigInt(id), roles: { none: { role: { code: "SERVER_ADMIN" } } } } });
     if (!target) throw new NotFoundException("회원을 찾을 수 없습니다.");
     const teamId = b.teamId ? BigInt(b.teamId) : null;
-    const departmentId = b.departmentId ? BigInt(b.departmentId) : null;
+    let departmentId = b.departmentId ? BigInt(b.departmentId) : null;
+    if (teamId) {
+      const team = await this.db.team.findUnique({ where: { id: teamId } });
+      if (!team) throw new NotFoundException("팀을 찾을 수 없습니다.");
+      if (departmentId && departmentId !== team.departmentId) throw new BadRequestException("팀과 부서가 일치하지 않습니다.");
+      departmentId = team.departmentId;
+    }
     const updated = await this.db.user.update({ where: { id: BigInt(id) }, data: { departmentId, teamId } });
     await this.db.teamMember.deleteMany({ where: { userId: updated.id } });
     if (teamId) {
