@@ -208,6 +208,9 @@ export class PlatformController {
   @Delete("teams/:id/members/:userId") async removeTeamMember(@Param("id") id: string, @Param("userId") userId: string, @Req() req: Request) {
     const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD", "TEAM_LEADER");
     const teamId = BigInt(id), uid = BigInt(userId);
+    const team = await this.db.team.findUnique({ where: { id: teamId } }); if (!team) throw new NotFoundException();
+    if (this.has(a, "TEAM_LEADER") && !this.has(a, "SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD") && String(a.teamId) !== id) throw new ForbiddenException();
+    if (this.has(a, "DEPARTMENT_HEAD") && !this.has(a, "SUPER_ADMIN", "COMPANY_ADMIN") && String(a.departmentId) !== String(team.departmentId)) throw new ForbiddenException();
     await this.db.teamMember.deleteMany({ where: { teamId, userId: uid } });
     await this.db.user.update({ where: { id: uid }, data: { teamId: null } });
     const room = await this.db.chatRoom.findFirst({ where: { name: { startsWith: `TEAM:${id} ` } } });
