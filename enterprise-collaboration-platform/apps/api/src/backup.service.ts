@@ -19,7 +19,7 @@ export class BackupService {
     const raw = process.env.DATABASE_URL;
     if (!raw) throw new Error("DATABASE_URL is missing.");
     const url = new URL(raw);
-    const database = decodeURIComponent(url.pathname.replace(/^\\//, ""));
+    const database = decodeURIComponent(url.pathname.replace(/^\//, ""));
     await new Promise<void>((resolve, reject) => {
       const child = spawn("mysql", ["-h",url.hostname,"-P",url.port || "3306","-u",decodeURIComponent(url.username),database], {
         env: { ...process.env, MYSQL_PWD: decodeURIComponent(url.password) }
