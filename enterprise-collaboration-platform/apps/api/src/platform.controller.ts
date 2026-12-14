@@ -115,7 +115,7 @@ export class PlatformController {
 
   @Get("users") async users(@Req() req: Request) {
     const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD", "TEAM_LEADER");
-    const where: any = {};
+    const where: any = { roles: { none: { role: { code: "SERVER_ADMIN" } } } };
     if (this.has(a, "DEPARTMENT_HEAD") && !this.has(a, "SUPER_ADMIN", "COMPANY_ADMIN")) where.departmentId = a.departmentId;
     if (this.has(a, "TEAM_LEADER") && !this.has(a, "SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD")) where.teamId = a.teamId;
     return this.db.user.findMany({ where, select: { id: true, username: true, displayName: true, email: true, status: true, departmentId: true, teamId: true, createdAt: true, roles: { include: { role: true } } }, orderBy: { createdAt: "desc" } });
@@ -138,8 +138,9 @@ export class PlatformController {
   @Put("users/:id/status") async userStatus(@Param("id") id: string, @Body() b: any, @Req() req: Request) {
     const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN");
     if (!["APPROVED", "REJECTED", "SUSPENDED", "WITHDRAWN"].includes(b.status)) throw new BadRequestException("허용되지 않는 회원 상태입니다.");
-    const before = await this.db.user.findUnique({ where: { id: BigInt(id) } });
+    const before = await this.db.user.findUnique({ where: { id: BigInt(id) }, include: { roles: { include: { role: true } } } });
     if (!before) throw new NotFoundException("회원을 찾을 수 없습니다.");
+    if (before.roles.some(x => x.role.code === "SERVER_ADMIN")) throw new ForbiddenException("서버 관리자 계정은 기업 관리자가 변경할 수 없습니다.");
     const updated = await this.db.user.update({ where: { id: BigInt(id) }, data: { status: b.status } });
     await this.audit(req, a, "USER_STATUS_CHANGE", "user", id, { status: before.status }, { status: updated.status });
     await this.notify(updated.id, "MEMBERSHIP", "회원 상태 변경", `계정 상태가 ${updated.status}로 변경되었습니다.`, "user", id);
@@ -152,6 +153,7 @@ export class PlatformController {
   }
   @Put("users/:id/roles") async assignRoles(@Param("id") id: string, @Body() b: any, @Req() req: Request) {
     const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN");
+    const target = await this.db.user.findUnique({ where: { id: BigInt(id), roles: { none: { role: { code: "SERVER_ADMIN" } } } } }); if (!target) throw new NotFoundException("회원을 찾을 수 없습니다.");
     const allowed = ["COMPANY_ADMIN", "DEPARTMENT_HEAD", "TEAM_LEADER", "MEMBER"];
     const codes = Array.isArray(b.roles) ? b.roles.filter((x: string) => allowed.includes(x)) : [];
     await this.db.$transaction(async tx => {
