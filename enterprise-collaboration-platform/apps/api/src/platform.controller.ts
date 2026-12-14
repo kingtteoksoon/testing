@@ -12,7 +12,7 @@ import { join, basename, extname } from "path";
 import { PrismaService } from "./prisma.service";
 import { BackupService } from "./backup.service";
 
-type Actor = { id: bigint; username: string; displayName: string; status: string; roles: string[]; departmentId: bigint | null; teamId: bigint | null };
+type Actor = { id: bigint; username: string; displayName: string; email: string | null; phone: string | null; status: string; roles: string[]; departmentId: bigint | null; teamId: bigint | null };
 @Controller("api")
 export class PlatformController {
   constructor(private readonly db: PrismaService, private readonly backups: BackupService) {}
@@ -45,7 +45,7 @@ export class PlatformController {
     const session = await this.db.session.findUnique({ where: { tokenHash: this.hash(token) }, include: { user: { include: { roles: { include: { role: true } } } } } });
     if (!session || session.expiresAt < new Date() || session.user.status !== "APPROVED") throw new UnauthorizedException("세션이 만료되었거나 승인되지 않은 계정입니다.");
     const u = session.user;
-    return { id: u.id, username: u.username, displayName: u.displayName, status: u.status, roles: u.roles.map(x => x.role.code), departmentId: u.departmentId, teamId: u.teamId };
+    return { id: u.id, username: u.username, displayName: u.displayName, email: u.email, phone: u.phone, status: u.status, roles: u.roles.map(x => x.role.code), departmentId: u.departmentId, teamId: u.teamId };
   }
   private has(a: Actor, ...roles: string[]) { return a.roles.some(r => roles.includes(r)); }
   private allow(a: Actor, ...roles: string[]) { if (!this.has(a, ...roles)) throw new ForbiddenException("권한이 없습니다."); }
@@ -91,7 +91,7 @@ export class PlatformController {
     const token = randomBytes(32).toString("hex");
     await this.db.session.create({ data: { tokenHash: this.hash(token), userId: u.id, expiresAt: new Date(Date.now() + 1000 * 60 * 60 * 24 * 7) } });
     res.setHeader("Set-Cookie", `ecp_session=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800${process.env.NODE_ENV === "production" ? "; Secure" : ""}`);
-    await this.audit(req, { id: u.id, username: u.username, displayName: u.displayName, status: u.status, roles: u.roles.map(x=>x.role.code), departmentId:u.departmentId, teamId:u.teamId }, "LOGIN", "user", String(u.id));
+    await this.audit(req, { id: u.id, username: u.username, displayName: u.displayName, status: u.status, roles: u.roles.map(x=>x.role.code), email:u.email, phone:u.phone, departmentId:u.departmentId, teamId:u.teamId }, "LOGIN", "user", String(u.id));
     return { id: u.id, username: u.username, displayName: u.displayName, roles: u.roles.map(x => x.role.code) };
   }
   @Post("auth/logout") async logout(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
@@ -388,7 +388,7 @@ export class PlatformController {
     if (!member) throw new ForbiddenException();
     return this.db.chatMember.findMany({ where: { roomId }, include: { user: { select: { id: true, displayName: true } } } });
   }
-  @Post("chats/:id/files") @UseInterceptors(FileInterceptor("file"))
+  @Post("chats/:id/files") @UseInterceptors(FileInterceptor("file", { limits: { fileSize: 25 * 1024 * 1024 } }))
   async uploadChatFile(@Param("id") id: string, @UploadedFile() file: any, @Req() req: Request) {
     const a = await this.actor(req); const roomId = BigInt(id);
     const member = await this.db.chatMember.findUnique({ where: { roomId_userId: { roomId, userId: a.id } } });
