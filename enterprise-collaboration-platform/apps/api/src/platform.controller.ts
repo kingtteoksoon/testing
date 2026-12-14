@@ -9,11 +9,12 @@ import { createHash, randomBytes, scryptSync, timingSafeEqual } from "crypto";
 import { mkdirSync, writeFileSync, existsSync } from "fs";
 import { join, basename, extname } from "path";
 import { PrismaService } from "./prisma.service";
+import { BackupService } from "./backup.service";
 
 type Actor = { id: bigint; username: string; displayName: string; status: string; roles: string[]; departmentId: bigint | null; teamId: bigint | null };
 @Controller("api")
 export class PlatformController {
-  constructor(private readonly db: PrismaService) {}
+  constructor(private readonly db: PrismaService, private readonly backups: BackupService) {}
   private hash(v: string) { return createHash("sha256").update(v).digest("hex"); }
   private password(v: string, salt = randomBytes(16).toString("hex")) {
     return salt + ":" + scryptSync(v, salt, 64).toString("hex");
@@ -416,6 +417,26 @@ export class PlatformController {
   @Get("admin/audit-logs") async auditLogs(@Req() req: Request) {
     const a = await this.actor(req); this.allow(a, "SERVER_ADMIN");
     return this.db.auditLog.findMany({ include: { actor: { select: { username: true, displayName: true } } }, orderBy: { createdAt: "desc" }, take: 500 });
+  }
+  @Get("admin/backups") async backupsList(@Req() req: Request) {
+    const a = await this.actor(req); this.allow(a, "SERVER_ADMIN");
+    return this.db.backupRecord.findMany({ orderBy: { createdAt: "desc" }, take: 100, select: { id: true, filename: true, size: true, status: true, error: true, createdAt: true } });
+  }
+  @Post("admin/backups") async createBackup(@Req() req: Request) {
+    const a = await this.actor(req); this.allow(a, "SERVER_ADMIN");
+    const result = await this.backups.run();
+    await this.audit(req, a, "BACKUP_CREATE", "backup", String(result.id)); return result;
+  }
+  @Get("admin/backups/:id/download") async downloadBackup(@Param("id") id: string, @Req() req: Request, @Res() res: Response) {
+    const a = await this.actor(req); this.allow(a, "SERVER_ADMIN");
+    const backup = await this.db.backupRecord.findUnique({ where: { id: BigInt(id) } });
+    if (!backup || backup.status !== "COMPLETED" || !existsSync(backup.filePath)) throw new NotFoundException("완료된 백업 파일을 찾을 수 없습니다.");
+    await this.audit(req, a, "BACKUP_DOWNLOAD", "backup", id);
+    return res.download(backup.filePath, backup.filename);
+  }
+  @Get("admin/errors") async systemErrors(@Req() req: Request) {
+    const a = await this.actor(req); this.allow(a, "SERVER_ADMIN");
+    return this.db.systemErrorLog.findMany({ orderBy: { createdAt: "desc" }, take: 500 });
   }
   @Get("admin/metrics") async metrics(@Req() req: Request) {
     const a = await this.actor(req); this.allow(a, "SERVER_ADMIN");
