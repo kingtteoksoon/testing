@@ -167,12 +167,14 @@ export class PlatformController {
     await this.audit(req, a, "DEPARTMENT_CREATE", "department", String(row.id), null, b); return row;
   }
   @Put("departments/:id") async updateDepartment(@Param("id") id: string, @Body() b: any, @Req() req: Request) {
-    const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN");
+    const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD");
+    if (this.has(a, "DEPARTMENT_HEAD") && !this.has(a, "SUPER_ADMIN", "COMPANY_ADMIN") && String(a.departmentId) !== id) throw new ForbiddenException();
     const row = await this.db.department.update({ where: { id: BigInt(id) }, data: { name: b.name, description: b.description } });
     await this.audit(req, a, "DEPARTMENT_UPDATE", "department", id, null, b); return row;
   }
   @Delete("departments/:id") async deleteDepartment(@Param("id") id: string, @Req() req: Request) {
-    const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN");
+    const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD");
+    if (this.has(a, "DEPARTMENT_HEAD") && !this.has(a, "SUPER_ADMIN", "COMPANY_ADMIN") && String(a.departmentId) !== id) throw new ForbiddenException();
     await this.db.department.delete({ where: { id: BigInt(id) } }); await this.audit(req, a, "DEPARTMENT_DELETE", "department", id); return { ok: true };
   }
   @Post("teams") async createTeam(@Body() b: any, @Req() req: Request) {
@@ -218,8 +220,9 @@ export class PlatformController {
     await this.audit(req, a, "TEAM_MEMBER_REMOVE", "team", id, null, { userId }); return { ok: true };
   }
   @Delete("teams/:id") async deleteTeam(@Param("id") id: string, @Req() req: Request) {
-    const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD");
+    const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD", "TEAM_LEADER");
     const current = await this.db.team.findUnique({ where: { id: BigInt(id) } }); if (!current) throw new NotFoundException();
+    if (this.has(a, "TEAM_LEADER") && !this.has(a, "SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD") && String(a.teamId) !== id) throw new ForbiddenException();
     if (this.has(a, "DEPARTMENT_HEAD") && !this.has(a, "SUPER_ADMIN", "COMPANY_ADMIN") && String(a.departmentId) !== String(current.departmentId)) throw new ForbiddenException();
     await this.db.team.delete({ where: { id: BigInt(id) } }); await this.audit(req, a, "TEAM_DELETE", "team", id); return { ok: true };
   }
