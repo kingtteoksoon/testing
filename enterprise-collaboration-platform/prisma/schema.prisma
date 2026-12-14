@@ -67,6 +67,9 @@ model User {
  memoRecipients MemoRecipient[]
  memoOpinions MemoOpinion[]
  approvalsCreated ApprovalDocument[] @relation("ApprovalAuthor")
+ approvalHistories ApprovalHistory[]
+ memoForwardsSent MemoForward[] @relation("MemoForwardFrom")
+ memoForwardsReceived MemoForward[] @relation("MemoForwardTo")
  approvalLines ApprovalLine[]
  chatMemberships ChatMember[]
  chatMessages ChatMessage[]
@@ -168,6 +171,8 @@ model MemoForward {
  toUserId BigInt @map("to_user_id")
  createdAt DateTime @default(now()) @map("created_at")
  memo Memo @relation(fields:[memoId], references:[id], onDelete:Cascade)
+ fromUser User @relation("MemoForwardFrom", fields:[fromUserId], references:[id], onDelete:Restrict)
+ toUser User @relation("MemoForwardTo", fields:[toUserId], references:[id], onDelete:Restrict)
  @@index([memoId,createdAt])
  @@map("memo_forwards")
 }
@@ -253,6 +258,7 @@ model ApprovalHistory {
  comment String? @db.Text
  createdAt DateTime @default(now()) @map("created_at")
  document ApprovalDocument @relation(fields:[documentId], references:[id], onDelete:Cascade)
+ actor User @relation(fields:[actorId], references:[id], onDelete:Restrict)
  @@index([documentId,createdAt])
  @@map("approval_histories")
 }
