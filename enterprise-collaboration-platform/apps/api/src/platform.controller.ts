@@ -1,0 +1,396 @@
+import {
+  BadRequestException, Body, Controller, ForbiddenException, Get, NotFoundException,
+  Param, Post, Put, Delete, Req, Res, UnauthorizedException, UseInterceptors,
+  UploadedFile
+} from "@nestjs/common";
+import { FileInterceptor } from "@nestjs/platform-express";
+import type { Request, Response } from "express";
+import { createHash, randomBytes, scryptSync, timingSafeEqual } from "crypto";
+import { mkdirSync, writeFileSync, existsSync } from "fs";
+import { join, basename } from "path";
+import { PrismaService } from "./prisma.service";
+
+type Actor = { id: bigint; username: string; displayName: string; status: string; roles: string[]; departmentId: bigint | null; teamId: bigint | null };
+@Controller("api")
+export class PlatformController {
+  constructor(private readonly db: PrismaService) {}
+  private hash(v: string) { return createHash("sha256").update(v).digest("hex"); }
+  private password(v: string, salt = randomBytes(16).toString("hex")) {
+    return salt + ":" + scryptSync(v, salt, 64).toString("hex");
+  }
+  private verifyPassword(v: string, stored: string) {
+    const [salt, key] = stored.split(":");
+    if (!salt || !key) return false;
+    const actual = scryptSync(v, salt, 64);
+    const expected = Buffer.from(key, "hex");
+    return actual.length === expected.length && timingSafeEqual(actual, expected);
+  }
+  private cookie(req: Request) {
+    const raw = req.headers.cookie ?? "";
+    const found = raw.split(";").map(x => x.trim()).find(x => x.startsWith("ecp_session="));
+    return found?.slice("ecp_session=".length);
+  }
+  private async actor(req: Request): Promise<Actor> {
+    const token = this.cookie(req);
+    if (!token) throw new UnauthorizedException("로그인이 필요합니다.");
+    const session = await this.db.session.findUnique({ where: { tokenHash: this.hash(token) }, include: { user: { include: { roles: { include: { role: true } } } } } });
+    if (!session || session.expiresAt < new Date() || session.user.status !== "APPROVED") throw new UnauthorizedException("세션이 만료되었거나 승인되지 않은 계정입니다.");
+    const u = session.user;
+    return { id: u.id, username: u.username, displayName: u.displayName, status: u.status, roles: u.roles.map(x => x.role.code), departmentId: u.departmentId, teamId: u.teamId };
+  }
+  private has(a: Actor, ...roles: string[]) { return a.roles.some(r => roles.includes(r)); }
+  private allow(a: Actor, ...roles: string[]) { if (!this.has(a, ...roles)) throw new ForbiddenException("권한이 없습니다."); }
+  private async audit(req: Request, a: Actor | null, action: string, targetType?: string, targetId?: string, before?: unknown, after?: unknown) {
+    await this.db.auditLog.create({ data: {
+      actorUserId: a?.id, action, targetType, targetId, ipAddress: req.ip,
+      beforeData: before as any, afterData: after as any,
+      requestData: { method: req.method, path: req.originalUrl }
+    }});
+  }
+  private async notify(userId: bigint, type: any, title: string, body?: string, targetType?: string, targetId?: string) {
+    await this.db.notification.create({ data: { userId, type, title, body, targetType, targetId } });
+  }
+  private async memoAccess(id: bigint, a: Actor) {
+    const memo = await this.db.memo.findFirst({ where: { id, deletedAt: null }, include: { author: { select: { id: true, displayName: true, username: true } }, recipients: { include: { user: { select: { id: true, displayName: true, username: true } } } }, opinions: { include: { author: { select: { id: true, displayName: true } } }, orderBy: { createdAt: "asc" } }, files: true } });
+    if (!memo) throw new NotFoundException("메모를 찾을 수 없습니다.");
+    const access = memo.authorId === a.id || memo.recipients.some(x => x.userId === a.id) ||
+      (memo.departmentId !== null && memo.departmentId === a.departmentId);
+    if (!access && !this.has(a, "SUPER_ADMIN", "COMPANY_ADMIN")) throw new ForbiddenException("메모 접근 권한이 없습니다.");
+    if (memo.authorId !== a.id && memo.recipients.some(x => x.userId === a.id && !x.readAt)) {
+      await this.db.memoRecipient.updateMany({ where: { memoId: id, userId: a.id, readAt: null }, data: { readAt: new Date() } });
+      await this.audit({ ...({} as Request), ip: "" } as Request, a, "MEMO_READ", "memo", String(id));
+    }
+    return memo;
+  }
+
+  @Get("health") health() { return { status: "ok", service: "ecp-api", time: new Date().toISOString() }; }
+
+  @Post("auth/register") async register(@Body() b: any, @Req() req: Request) {
+    if (!b.username || !b.password || !b.displayName || String(b.password).length < 10) throw new BadRequestException("아이디, 이름, 10자 이상의 비밀번호가 필요합니다.");
+    const exists = await this.db.user.findFirst({ where: { OR: [{ username: String(b.username) }, ...(b.email ? [{ email: String(b.email) }] : [])] } });
+    if (exists) throw new BadRequestException("이미 사용 중인 아이디 또는 이메일입니다.");
+    const u = await this.db.user.create({ data: { username: String(b.username), passwordHash: this.password(String(b.password)), displayName: String(b.displayName), email: b.email || null, status: "PENDING" } });
+    const role = await this.db.role.upsert({ where: { code: "MEMBER" }, create: { code: "MEMBER", name: "일반 회원" }, update: {} });
+    await this.db.userRole.create({ data: { userId: u.id, roleId: role.id } });
+    await this.audit(req, null, "USER_REGISTER", "user", String(u.id), null, { username: u.username });
+    return { id: u.id, status: u.status, message: "가입 신청이 완료되었습니다. 관리자 승인 후 이용할 수 있습니다." };
+  }
+  @Post("auth/login") async login(@Body() b: any, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    const u = await this.db.user.findUnique({ where: { username: String(b.username ?? "") }, include: { roles: { include: { role: true } } } });
+    if (!u || !this.verifyPassword(String(b.password ?? ""), u.passwordHash)) throw new UnauthorizedException("아이디 또는 비밀번호가 올바르지 않습니다.");
+    if (u.status !== "APPROVED") throw new ForbiddenException("계정이 승인되지 않았거나 이용할 수 없는 상태입니다.");
+    const token = randomBytes(32).toString("hex");
+    await this.db.session.create({ data: { tokenHash: this.hash(token), userId: u.id, expiresAt: new Date(Date.now() + 1000 * 60 * 60 * 24 * 7) } });
+    res.setHeader("Set-Cookie", `ecp_session=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800${process.env.NODE_ENV === "production" ? "; Secure" : ""}`);
+    await this.audit(req, { id: u.id, username: u.username, displayName: u.displayName, status: u.status, roles: u.roles.map(x=>x.role.code), departmentId:u.departmentId, teamId:u.teamId }, "LOGIN", "user", String(u.id));
+    return { id: u.id, username: u.username, displayName: u.displayName, roles: u.roles.map(x => x.role.code) };
+  }
+  @Post("auth/logout") async logout(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    const token = this.cookie(req);
+    const s = token ? await this.db.session.findUnique({ where: { tokenHash: this.hash(token) } }) : null;
+    if (s) { await this.db.session.delete({ where: { id: s.id } }); await this.audit(req, null, "LOGOUT", "user", String(s.userId)); }
+    res.setHeader("Set-Cookie", "ecp_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0");
+    return { ok: true };
+  }
+  @Get("auth/me") async me(@Req() req: Request) {
+    const a = await this.actor(req);
+    return { ...a, unreadNotifications: await this.db.notification.count({ where: { userId: a.id, readAt: null } }) };
+  }
+
+  @Get("users") async users(@Req() req: Request) {
+    const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD", "TEAM_LEADER");
+    const where: any = {};
+    if (this.has(a, "DEPARTMENT_HEAD") && !this.has(a, "SUPER_ADMIN", "COMPANY_ADMIN")) where.departmentId = a.departmentId;
+    if (this.has(a, "TEAM_LEADER") && !this.has(a, "SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD")) where.teamId = a.teamId;
+    return this.db.user.findMany({ where, select: { id: true, username: true, displayName: true, email: true, status: true, departmentId: true, teamId: true, createdAt: true, roles: { include: { role: true } } }, orderBy: { createdAt: "desc" } });
+  }
+  @Put("users/:id/status") async userStatus(@Param("id") id: string, @Body() b: any, @Req() req: Request) {
+    const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN");
+    if (!["APPROVED", "REJECTED", "SUSPENDED", "WITHDRAWN"].includes(b.status)) throw new BadRequestException("허용되지 않는 회원 상태입니다.");
+    const before = await this.db.user.findUnique({ where: { id: BigInt(id) } });
+    if (!before) throw new NotFoundException("회원을 찾을 수 없습니다.");
+    const updated = await this.db.user.update({ where: { id: BigInt(id) }, data: { status: b.status } });
+    await this.audit(req, a, "USER_STATUS_CHANGE", "user", id, { status: before.status }, { status: updated.status });
+    await this.notify(updated.id, "MEMBERSHIP", "회원 상태 변경", `계정 상태가 ${updated.status}로 변경되었습니다.`, "user", id);
+    return updated;
+  }
+  @Put("users/:id/organization") async assignUser(@Param("id") id: string, @Body() b: any, @Req() req: Request) {
+    const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN");
+    const updated = await this.db.user.update({ where: { id: BigInt(id) }, data: { departmentId: b.departmentId ? BigInt(b.departmentId) : null, teamId: b.teamId ? BigInt(b.teamId) : null } });
+    await this.audit(req, a, "USER_ORGANIZATION_CHANGE", "user", id, null, b); return updated;
+  }
+  @Put("users/:id/roles") async assignRoles(@Param("id") id: string, @Body() b: any, @Req() req: Request) {
+    const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN");
+    const allowed = ["COMPANY_ADMIN", "DEPARTMENT_HEAD", "TEAM_LEADER", "MEMBER"];
+    const codes = Array.isArray(b.roles) ? b.roles.filter((x: string) => allowed.includes(x)) : [];
+    await this.db.$transaction(async tx => {
+      await tx.userRole.deleteMany({ where: { userId: BigInt(id), role: { code: { not: "SERVER_ADMIN" } } } });
+      for (const code of codes) {
+        const role = await tx.role.upsert({ where: { code }, create: { code, name: code }, update: {} });
+        await tx.userRole.create({ data: { userId: BigInt(id), roleId: role.id } });
+      }
+    });
+    await this.audit(req, a, "USER_ROLES_CHANGE", "user", id, null, { roles: codes }); return { ok: true, roles: codes };
+  }
+
+  @Get("organization") async organization(@Req() req: Request) {
+    const a = await this.actor(req);
+    return this.db.department.findMany({ include: { teams: { include: { users: { select: { id: true, displayName: true, username: true, status: true } } } }, users: { select: { id: true, displayName: true, username: true, status: true } } }, orderBy: { name: "asc" } });
+  }
+  @Post("departments") async createDepartment(@Body() b: any, @Req() req: Request) {
+    const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN");
+    const row = await this.db.department.create({ data: { name: String(b.name), description: b.description } });
+    await this.audit(req, a, "DEPARTMENT_CREATE", "department", String(row.id), null, b); return row;
+  }
+  @Put("departments/:id") async updateDepartment(@Param("id") id: string, @Body() b: any, @Req() req: Request) {
+    const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN");
+    const row = await this.db.department.update({ where: { id: BigInt(id) }, data: { name: b.name, description: b.description } });
+    await this.audit(req, a, "DEPARTMENT_UPDATE", "department", id, null, b); return row;
+  }
+  @Delete("departments/:id") async deleteDepartment(@Param("id") id: string, @Req() req: Request) {
+    const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN");
+    await this.db.department.delete({ where: { id: BigInt(id) } }); await this.audit(req, a, "DEPARTMENT_DELETE", "department", id); return { ok: true };
+  }
+  @Post("teams") async createTeam(@Body() b: any, @Req() req: Request) {
+    const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD");
+    const row = await this.db.team.create({ data: { name: String(b.name), departmentId: BigInt(b.departmentId) } });
+    await this.audit(req, a, "TEAM_CREATE", "team", String(row.id), null, b); return row;
+  }
+  @Put("teams/:id") async updateTeam(@Param("id") id: string, @Body() b: any, @Req() req: Request) {
+    const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD", "TEAM_LEADER");
+    const row = await this.db.team.update({ where: { id: BigInt(id) }, data: { name: b.name, departmentId: b.departmentId ? BigInt(b.departmentId) : undefined } });
+    await this.audit(req, a, "TEAM_UPDATE", "team", id, null, b); return row;
+  }
+  @Delete("teams/:id") async deleteTeam(@Param("id") id: string, @Req() req: Request) {
+    const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD");
+    await this.db.team.delete({ where: { id: BigInt(id) } }); await this.audit(req, a, "TEAM_DELETE", "team", id); return { ok: true };
+  }
+
+  @Get("memos") async memos(@Req() req: Request) {
+    const a = await this.actor(req);
+    return this.db.memo.findMany({ where: { deletedAt: null, OR: [{ authorId: a.id }, { recipients: { some: { userId: a.id } } }, ...(a.departmentId ? [{ departmentId: a.departmentId }] : [])] }, include: { author: { select: { displayName: true } }, recipients: { include: { user: { select: { id: true, displayName: true } } } } }, orderBy: { updatedAt: "desc" } });
+  }
+  @Post("memos") async createMemo(@Body() b: any, @Req() req: Request) {
+    const a = await this.actor(req); if (!b.title || !b.content) throw new BadRequestException("제목과 내용을 입력하세요.");
+    const ids = [...new Set((b.recipientIds ?? []).map((x: any) => BigInt(x)))];
+    const row = await this.db.memo.create({ data: { authorId: a.id, title: String(b.title), content: String(b.content), departmentId: b.departmentId ? BigInt(b.departmentId) : a.departmentId, recipients: { create: ids.map((userId: bigint) => ({ userId })) } }, include: { recipients: true } });
+    for (const id of ids) await this.notify(id, "MEMO", "새 메모가 도착했습니다.", row.title, "memo", String(row.id));
+    await this.audit(req, a, "MEMO_CREATE", "memo", String(row.id), null, { title: row.title, recipientIds: ids.map(String) }); return row;
+  }
+  @Get("memos/:id") async memoDetail(@Param("id") id: string, @Req() req: Request) {
+    const a = await this.actor(req); return this.memoAccess(BigInt(id), a);
+  }
+  @Put("memos/:id") async updateMemo(@Param("id") id: string, @Body() b: any, @Req() req: Request) {
+    const a = await this.actor(req); const memo = await this.db.memo.findUnique({ where: { id: BigInt(id) } });
+    if (!memo || memo.deletedAt) throw new NotFoundException("메모를 찾을 수 없습니다.");
+    if (memo.authorId !== a.id && !this.has(a, "SUPER_ADMIN", "COMPANY_ADMIN")) throw new ForbiddenException("작성자만 수정할 수 있습니다.");
+    const row = await this.db.memo.update({ where: { id: BigInt(id) }, data: { title: b.title, content: b.content } });
+    await this.audit(req, a, "MEMO_UPDATE", "memo", id, { title: memo.title }, { title: row.title }); return row;
+  }
+  @Delete("memos/:id") async deleteMemo(@Param("id") id: string, @Req() req: Request) {
+    const a = await this.actor(req); const memo = await this.db.memo.findUnique({ where: { id: BigInt(id) } });
+    if (!memo) throw new NotFoundException("메모를 찾을 수 없습니다.");
+    if (memo.authorId !== a.id && !this.has(a, "SUPER_ADMIN", "COMPANY_ADMIN")) throw new ForbiddenException("작성자만 삭제할 수 있습니다.");
+    await this.db.memo.update({ where: { id: BigInt(id) }, data: { deletedAt: new Date() } });
+    await this.audit(req, a, "MEMO_TRASH", "memo", id); return { ok: true, deletedToTrash: true };
+  }
+  @Post("memos/:id/recipients") async addRecipients(@Param("id") id: string, @Body() b: any, @Req() req: Request) {
+    const a = await this.actor(req); const memo = await this.memoAccess(BigInt(id), a);
+    const ids = [...new Set((b.userIds ?? []).map((x: any) => BigInt(x)))];
+    for (const userId of ids) {
+      await this.db.memoRecipient.upsert({ where: { memoId_userId: { memoId: BigInt(id), userId } }, create: { memoId: BigInt(id), userId }, update: {} });
+      await this.db.notify?.({}); 
+      await this.notify(userId, "MEMO", "전달된 메모가 있습니다.", memo.title, "memo", id);
+    }
+    await this.audit(req, a, "MEMO_RECIPIENT_ADD", "memo", id, null, { userIds: ids.map(String) }); return { ok: true };
+  }
+  @Post("memos/:id/forward") async forwardMemo(@Param("id") id: string, @Body() b: any, @Req() req: Request) {
+    const a = await this.actor(req); const memo = await this.memoAccess(BigInt(id), a); const to = BigInt(b.userId);
+    await this.db.memoRecipient.upsert({ where: { memoId_userId: { memoId: BigInt(id), userId: to } }, create: { memoId: BigInt(id), userId: to }, update: {} });
+    await this.db.memoForward.create({ data: { memoId: BigInt(id), fromUserId: a.id, toUserId: to } });
+    await this.notify(to, "MEMO", "메모가 재전달되었습니다.", memo.title, "memo", id);
+    await this.audit(req, a, "MEMO_FORWARD", "memo", id, null, { toUserId: String(to) }); return { ok: true };
+  }
+  @Post("memos/:id/opinions") async opinion(@Param("id") id: string, @Body() b: any, @Req() req: Request) {
+    const a = await this.actor(req); const memo = await this.memoAccess(BigInt(id), a);
+    if (!b.content) throw new BadRequestException("의견 내용을 입력하세요.");
+    const row = await this.db.memoOpinion.create({ data: { memoId: BigInt(id), authorId: a.id, content: String(b.content) }, include: { author: { select: { displayName: true } } } });
+    if (memo.authorId !== a.id) await this.notify(memo.authorId, "MEMO", "메모에 새 의견이 등록되었습니다.", memo.title, "memo", id);
+    await this.audit(req, a, "MEMO_OPINION_CREATE", "memo_opinion", String(row.id)); return row;
+  }
+  @Put("opinions/:id") async updateOpinion(@Param("id") id: string, @Body() b: any, @Req() req: Request) {
+    const a = await this.actor(req); const row = await this.db.memoOpinion.findUnique({ where: { id: BigInt(id) } });
+    if (!row) throw new NotFoundException(); if (row.authorId !== a.id) throw new ForbiddenException();
+    const updated = await this.db.memoOpinion.update({ where: { id: BigInt(id) }, data: { content: String(b.content) } });
+    await this.audit(req, a, "MEMO_OPINION_UPDATE", "memo_opinion", id); return updated;
+  }
+  @Delete("opinions/:id") async deleteOpinion(@Param("id") id: string, @Req() req: Request) {
+    const a = await this.actor(req); const row = await this.db.memoOpinion.findUnique({ where: { id: BigInt(id) } });
+    if (!row) throw new NotFoundException(); if (row.authorId !== a.id && !this.has(a, "SUPER_ADMIN", "COMPANY_ADMIN")) throw new ForbiddenException();
+    await this.db.memoOpinion.delete({ where: { id: BigInt(id) } }); await this.audit(req, a, "MEMO_OPINION_DELETE", "memo_opinion", id); return { ok: true };
+  }
+
+  @Post("approvals") async createApproval(@Body() b: any, @Req() req: Request) {
+    const a = await this.actor(req); if (!b.title || !b.content) throw new BadRequestException("문서 제목과 내용을 입력하세요.");
+    const ids = (b.approverIds ?? []).map((x: any) => BigInt(x));
+    const doc = await this.db.approvalDocument.create({ data: { authorId: a.id, title: b.title, content: b.content, templateId: b.templateId ? BigInt(b.templateId) : null, lines: { create: ids.map((approverId: bigint, i: number) => ({ approverId, sequence: i + 1 })) } }, include: { lines: { include: { approver: { select: { displayName: true } } }, orderBy: { sequence: "asc" } } } });
+    await this.audit(req, a, "APPROVAL_DRAFT_CREATE", "approval", String(doc.id)); return doc;
+  }
+  @Get("approvals") async approvals(@Req() req: Request) {
+    const a = await this.actor(req);
+    return this.db.approvalDocument.findMany({ where: { OR: [{ authorId: a.id }, { lines: { some: { approverId: a.id } } }] }, include: { author: { select: { displayName: true } }, lines: { include: { approver: { select: { displayName: true } } }, orderBy: { sequence: "asc" } } }, orderBy: { updatedAt: "desc" } });
+  }
+  @Post("approvals/:id/submit") async submitApproval(@Param("id") id: string, @Req() req: Request) {
+    const a = await this.actor(req); const doc = await this.db.approvalDocument.findUnique({ where: { id: BigInt(id) }, include: { lines: { orderBy: { sequence: "asc" } } } });
+    if (!doc || doc.authorId !== a.id || doc.status !== "DRAFT" || doc.lines.length === 0) throw new BadRequestException("기안자 또는 결재선 상태를 확인하세요.");
+    await this.db.approvalDocument.update({ where: { id: doc.id }, data: { status: "PENDING", submittedAt: new Date() } });
+    await this.db.approvalHistory.create({ data: { documentId: doc.id, actorId: a.id, action: "SUBMIT" } });
+    await this.notify(doc.lines[0].approverId, "APPROVAL", "새 결재 문서가 도착했습니다.", doc.title, "approval", id);
+    await this.audit(req, a, "APPROVAL_SUBMIT", "approval", id); return { ok: true };
+  }
+  @Post("approvals/:id/act") async actApproval(@Param("id") id: string, @Body() b: any, @Req() req: Request) {
+    const a = await this.actor(req); const doc = await this.db.approvalDocument.findUnique({ where: { id: BigInt(id) }, include: { lines: { orderBy: { sequence: "asc" } } } });
+    if (!doc) throw new NotFoundException();
+    const line = doc.lines.find(x => x.approverId === a.id && x.action === null);
+    const next = doc.lines.find(x => x.action === null);
+    if (!line || !next || line.id !== next.id || !["APPROVE", "REJECT"].includes(b.action)) throw new ForbiddenException("현재 결재 순서가 아니거나 처리할 수 없는 문서입니다.");
+    await this.db.$transaction(async tx => {
+      await tx.approvalLine.update({ where: { id: line.id }, data: { action: b.action, comment: b.comment ?? null, actedAt: new Date() } });
+      const rejected = b.action === "REJECT";
+      const allDone = !rejected && doc.lines.every(x => x.id === line.id || x.action === "APPROVE");
+      await tx.approvalDocument.update({ where: { id: doc.id }, data: { status: rejected ? "REJECTED" : allDone ? "APPROVED" : "IN_PROGRESS", completedAt: rejected || allDone ? new Date() : null } });
+      await tx.approvalHistory.create({ data: { documentId: doc.id, actorId: a.id, action: b.action, comment: b.comment } });
+    });
+    const author = await this.db.user.findUnique({ where: { id: doc.authorId } });
+    if (author) await this.notify(author.id, "APPROVAL_RESULT", "결재 문서 처리 결과", `${doc.title}: ${b.action}`, "approval", id);
+    if (b.action === "APPROVE") {
+      const nextLine = doc.lines.find(x => x.sequence > line.sequence && x.action === null);
+      if (nextLine) await this.notify(nextLine.approverId, "APPROVAL", "결재 차례가 되었습니다.", doc.title, "approval", id);
+    }
+    await this.audit(req, a, "APPROVAL_ACT", "approval", id, null, { action: b.action, comment: b.comment }); return { ok: true };
+  }
+  @Post("approvals/:id/recall") async recallApproval(@Param("id") id: string, @Req() req: Request) {
+    const a = await this.actor(req); const d = await this.db.approvalDocument.findUnique({ where: { id: BigInt(id) } });
+    if (!d || d.authorId !== a.id || !["PENDING", "IN_PROGRESS"].includes(d.status)) throw new BadRequestException("회수할 수 없는 문서입니다.");
+    await this.db.approvalDocument.update({ where: { id: d.id }, data: { status: "RECALLED" } });
+    await this.db.approvalHistory.create({ data: { documentId: d.id, actorId: a.id, action: "RECALL" } });
+    await this.audit(req, a, "APPROVAL_RECALL", "approval", id); return { ok: true };
+  }
+  @Get("approval-templates") async templates(@Req() req: Request) { await this.actor(req); return this.db.approvalTemplate.findMany({ where: { active: true } }); }
+  @Post("approval-templates") async createTemplate(@Body() b: any, @Req() req: Request) {
+    const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN");
+    const row = await this.db.approvalTemplate.create({ data: { name: b.name, description: b.description, schema: b.schema ?? undefined } });
+    await this.audit(req, a, "APPROVAL_TEMPLATE_CREATE", "approval_template", String(row.id)); return row;
+  }
+
+  @Post("chats") async createChat(@Body() b: any, @Req() req: Request) {
+    const a = await this.actor(req); const ids = [...new Set([a.id, ...(b.userIds ?? []).map((x: any) => BigInt(x))])];
+    const room = await this.db.chatRoom.create({ data: { name: b.name ?? null, createdBy: a.id, isGroup: ids.length > 2, members: { create: ids.map(userId => ({ userId })) } }, include: { members: { include: { user: { select: { id: true, displayName: true } } } } } });
+    await this.audit(req, a, "CHAT_CREATE", "chat_room", String(room.id)); return room;
+  }
+  @Get("chats") async chats(@Req() req: Request) {
+    const a = await this.actor(req); return this.db.chatRoom.findMany({ where: { members: { some: { userId: a.id } } }, include: { members: { include: { user: { select: { id: true, displayName: true } } } }, messages: { take: 1, orderBy: { createdAt: "desc" } } }, orderBy: { createdAt: "desc" } });
+  }
+  @Get("chats/:id/messages") async chatMessages(@Param("id") id: string, @Req() req: Request) {
+    const a = await this.actor(req); const member = await this.db.chatMember.findUnique({ where: { roomId_userId: { roomId: BigInt(id), userId: a.id } } });
+    if (!member) throw new ForbiddenException("채팅방 참여자가 아닙니다.");
+    await this.db.chatMember.update({ where: { roomId_userId: { roomId: BigInt(id), userId: a.id } }, data: { lastReadAt: new Date() } });
+    return this.db.chatMessage.findMany({ where: { roomId: BigInt(id) }, include: { sender: { select: { id: true, displayName: true } } }, orderBy: { createdAt: "asc" }, take: 500 });
+  }
+  @Post("chats/:id/messages") async sendMessage(@Param("id") id: string, @Body() b: any, @Req() req: Request) {
+    const a = await this.actor(req); const roomId = BigInt(id);
+    const member = await this.db.chatMember.findUnique({ where: { roomId_userId: { roomId, userId: a.id } } });
+    if (!member) throw new ForbiddenException("채팅방 참여자가 아닙니다.");
+    if (!b.content) throw new BadRequestException("메시지를 입력하세요.");
+    const row = await this.db.chatMessage.create({ data: { roomId, senderId: a.id, content: String(b.content) }, include: { sender: { select: { displayName: true } } } });
+    await this.audit(req, a, "CHAT_MESSAGE_CREATE", "chat_message", String(row.id)); return row;
+  }
+  @Post("chats/:id/members") async addChatMembers(@Param("id") id: string, @Body() b: any, @Req() req: Request) {
+    const a = await this.actor(req); const roomId = BigInt(id);
+    const owner = await this.db.chatRoom.findUnique({ where: { id: roomId } });
+    const isMember = await this.db.chatMember.findUnique({ where: { roomId_userId: { roomId, userId: a.id } } });
+    if (!owner || (!isMember && owner.createdBy !== a.id)) throw new ForbiddenException();
+    for (const uid of b.userIds ?? []) await this.db.chatMember.upsert({ where: { roomId_userId: { roomId, userId: BigInt(uid) } }, create: { roomId, userId: BigInt(uid) }, update: {} });
+    await this.audit(req, a, "CHAT_MEMBERS_ADD", "chat_room", id, null, b); return { ok: true };
+  }
+
+  @Get("calendar") async calendar(@Req() req: Request) {
+    const a = await this.actor(req);
+    return this.db.calendarEvent.findMany({ where: { OR: [{ ownerId: a.id }, { scope: "COMPANY" }, ...(a.departmentId ? [{ scope: "DEPARTMENT", departmentId: a.departmentId }] : []), ...(a.teamId ? [{ scope: "TEAM", teamId: a.teamId }] : [])] }, orderBy: { startsAt: "asc" } });
+  }
+  @Post("calendar") async createEvent(@Body() b: any, @Req() req: Request) {
+    const a = await this.actor(req); if (!b.title || !b.startsAt || !b.endsAt) throw new BadRequestException("일정 제목과 시작·종료 시간이 필요합니다.");
+    const scope = b.scope ?? "PERSONAL";
+    if (scope === "COMPANY") this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN");
+    if (scope === "DEPARTMENT") this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD");
+    if (scope === "TEAM") this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD", "TEAM_LEADER");
+    const row = await this.db.calendarEvent.create({ data: { title: b.title, description: b.description, scope, ownerId: a.id, departmentId: scope === "DEPARTMENT" ? a.departmentId : b.departmentId ? BigInt(b.departmentId) : null, teamId: scope === "TEAM" ? a.teamId : b.teamId ? BigInt(b.teamId) : null, startsAt: new Date(b.startsAt), endsAt: new Date(b.endsAt), location: b.location } });
+    await this.audit(req, a, "CALENDAR_CREATE", "calendar_event", String(row.id)); return row;
+  }
+  @Put("calendar/:id") async updateEvent(@Param("id") id: string, @Body() b: any, @Req() req: Request) {
+    const a = await this.actor(req); const old = await this.db.calendarEvent.findUnique({ where: { id: BigInt(id) } });
+    if (!old) throw new NotFoundException(); if (old.ownerId !== a.id && !this.has(a, "SUPER_ADMIN", "COMPANY_ADMIN")) throw new ForbiddenException();
+    const row = await this.db.calendarEvent.update({ where: { id: old.id }, data: { title: b.title, description: b.description, startsAt: b.startsAt ? new Date(b.startsAt) : undefined, endsAt: b.endsAt ? new Date(b.endsAt) : undefined, location: b.location } });
+    await this.audit(req, a, "CALENDAR_UPDATE", "calendar_event", id); return row;
+  }
+  @Delete("calendar/:id") async deleteEvent(@Param("id") id: string, @Req() req: Request) {
+    const a = await this.actor(req); const old = await this.db.calendarEvent.findUnique({ where: { id: BigInt(id) } });
+    if (!old) throw new NotFoundException(); if (old.ownerId !== a.id && !this.has(a, "SUPER_ADMIN", "COMPANY_ADMIN")) throw new ForbiddenException();
+    await this.db.calendarEvent.delete({ where: { id: old.id } }); await this.audit(req, a, "CALENDAR_DELETE", "calendar_event", id); return { ok: true };
+  }
+
+  @Get("notifications") async notifications(@Req() req: Request) {
+    const a = await this.actor(req); return this.db.notification.findMany({ where: { userId: a.id }, orderBy: { createdAt: "desc" }, take: 100 });
+  }
+  @Put("notifications/:id/read") async readNotification(@Param("id") id: string, @Req() req: Request) {
+    const a = await this.actor(req); const n = await this.db.notification.updateMany({ where: { id: BigInt(id), userId: a.id }, data: { readAt: new Date() } });
+    await this.audit(req, a, "NOTIFICATION_READ", "notification", id); return { ok: true, count: n.count };
+  }
+  @Put("notifications/read-all") async readAllNotifications(@Req() req: Request) {
+    const a = await this.actor(req); const n = await this.db.notification.updateMany({ where: { userId: a.id, readAt: null }, data: { readAt: new Date() } });
+    await this.audit(req, a, "NOTIFICATION_READ_ALL", "notification"); return { ok: true, count: n.count };
+  }
+  @Get("search") async search(@Req() req: Request) {
+    const a = await this.actor(req); const q = String(req.query.q ?? "").trim(); if (!q) return { memos: [], approvals: [], users: [] };
+    const [memos, approvals, users] = await Promise.all([
+      this.db.memo.findMany({ where: { deletedAt: null, AND: [{ OR: [{ title: { contains: q } }, { content: { contains: q } }] }, { OR: [{ authorId: a.id }, { recipients: { some: { userId: a.id } } }, ...(a.departmentId ? [{ departmentId: a.departmentId }] : [])] }] }, select: { id: true, title: true, createdAt: true }, take: 30 }),
+      this.db.approvalDocument.findMany({ where: { AND: [{ OR: [{ title: { contains: q } }, { content: { contains: q } }] }, { OR: [{ authorId: a.id }, { lines: { some: { approverId: a.id } } }] }] }, select: { id: true, title: true, status: true, createdAt: true }, take: 30 }),
+      this.db.user.findMany({ where: { status: "APPROVED", OR: [{ displayName: { contains: q } }, { username: { contains: q } }] }, select: { id: true, displayName: true, username: true }, take: 20 })
+    ]);
+    await this.audit(req, a, "GLOBAL_SEARCH", "search", undefined, null, { query: q }); return { memos, approvals, users };
+  }
+
+  @Get("admin/audit-logs") async auditLogs(@Req() req: Request) {
+    const a = await this.actor(req); this.allow(a, "SERVER_ADMIN");
+    return this.db.auditLog.findMany({ include: { actor: { select: { username: true, displayName: true } } }, orderBy: { createdAt: "desc" }, take: 500 });
+  }
+  @Get("admin/metrics") async metrics(@Req() req: Request) {
+    const a = await this.actor(req); this.allow(a, "SERVER_ADMIN");
+    const [users, pendingUsers, memos, approvals, messages, files, logs] = await Promise.all([
+      this.db.user.count(), this.db.user.count({ where: { status: "PENDING" } }), this.db.memo.count({ where: { deletedAt: null } }),
+      this.db.approvalDocument.count(), this.db.chatMessage.count(), this.db.storedFile.count(), this.db.auditLog.count()
+    ]);
+    return { database: "connected", users, pendingUsers, memos, approvals, messages, files, auditLogs: logs, storageDirectory: process.env.STORAGE_DIR ?? "./storage" };
+  }
+
+  @Post("memos/:id/files") @UseInterceptors(FileInterceptor("file"))
+  async uploadMemoFile(@Param("id") id: string, @UploadedFile() file: any, @Req() req: Request) {
+    const a = await this.actor(req); await this.memoAccess(BigInt(id), a);
+    if (!file) throw new BadRequestException("파일이 없습니다.");
+    if (file.size > 25 * 1024 * 1024) throw new BadRequestException("파일은 25MB 이하만 업로드할 수 있습니다.");
+    const dir = join(process.env.STORAGE_DIR ?? "storage", "memos", id); mkdirSync(dir, { recursive: true });
+    const stored = randomBytes(24).toString("hex") + "-" + basename(file.originalname).replace(/[^\w.\-가-힣]/g, "_");
+    writeFileSync(join(dir, stored), file.buffer);
+    const row = await this.db.storedFile.create({ data: { originalName: file.originalname, storageName: stored, mimeType: file.mimetype, size: BigInt(file.size), uploaderId: a.id, memoId: BigInt(id) } });
+    await this.audit(req, a, "FILE_UPLOAD", "file", String(row.id), null, { name: row.originalName, size: String(row.size) }); return row;
+  }
+  @Get("files/:id") async downloadFile(@Param("id") id: string, @Req() req: Request, @Res() res: Response) {
+    const a = await this.actor(req); const file = await this.db.storedFile.findUnique({ where: { id: BigInt(id) } });
+    if (!file) throw new NotFoundException("파일을 찾을 수 없습니다.");
+    if (file.memoId) await this.memoAccess(file.memoId, a);
+    const dir = file.memoId ? join(process.env.STORAGE_DIR ?? "storage", "memos", String(file.memoId)) : process.env.STORAGE_DIR ?? "storage";
+    const path = join(dir, file.storageName); if (!existsSync(path)) throw new NotFoundException("저장 파일이 존재하지 않습니다.");
+    await this.audit(req, a, "FILE_DOWNLOAD", "file", id, null, { name: file.originalName });
+    return res.download(path, file.originalName);
+  }
+}
