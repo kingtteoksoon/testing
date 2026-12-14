@@ -34,7 +34,7 @@ export default function AppClient() {
     return body;
   },[]);
   const flash=(s:string)=>{setNotice(s); window.setTimeout(()=>setNotice(""),3500);};
-  const loadUser=useCallback(async()=>{try{setUser(await api("/api/auth/me"));}catch{setUser(null);}},[api]);
+  const loadUser=useCallback(async()=>{try{const u=await api("/api/auth/me");setUser(u);if(u.roles?.includes("SERVER_ADMIN")&&!u.roles.some((r:string)=>["SUPER_ADMIN","COMPANY_ADMIN","DEPARTMENT_HEAD","TEAM_LEADER","MEMBER"].includes(r)))setSection("서버 관리");}catch{setUser(null);}},[api]);
   useEffect(()=>{loadUser();},[loadUser]);
   const load=useCallback(async()=>{
     setBusy(true); setSelected(null); setDetail(null); setResult(null);
