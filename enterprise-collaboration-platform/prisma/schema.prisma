@@ -1,112 +1,395 @@
 generator client {
-  provider = "prisma-client-js"
+ provider = "prisma-client-js"
 }
-
 datasource db {
-  provider = "mysql"
-  url      = env("DATABASE_URL")
+ provider = "mysql"
+ url = env("DATABASE_URL")
 }
-
-enum UserStatus { PENDING APPROVED REJECTED SUSPENDED WITHDRAWN }
-enum RoleCode { SUPER_ADMIN COMPANY_ADMIN DEPARTMENT_HEAD TEAM_LEADER MEMBER SERVER_ADMIN }
-
+enum UserStatus {
+ PENDING
+ APPROVED
+ REJECTED
+ SUSPENDED
+ WITHDRAWN
+}
+enum RoleCode {
+ SUPER_ADMIN
+ COMPANY_ADMIN
+ DEPARTMENT_HEAD
+ TEAM_LEADER
+ MEMBER
+ SERVER_ADMIN
+}
+enum ApprovalStatus {
+ DRAFT
+ PENDING
+ IN_PROGRESS
+ APPROVED
+ REJECTED
+ RECALLED
+}
+enum ApprovalAction {
+ APPROVE
+ REJECT
+}
+enum CalendarScope {
+ PERSONAL
+ TEAM
+ DEPARTMENT
+ COMPANY
+}
+enum NotificationType {
+ MEMO
+ APPROVAL
+ APPROVAL_RESULT
+ MEMBERSHIP
+ CALENDAR
+ SYSTEM
+}
 model User {
-  id           BigInt     @id @default(autoincrement())
-  username     String     @unique @db.VarChar(80)
-  passwordHash String     @map("password_hash") @db.VarChar(255)
-  displayName  String     @map("display_name") @db.VarChar(100)
-  email        String?    @unique @db.VarChar(190)
-  status       UserStatus @default(PENDING)
-  createdAt    DateTime   @default(now()) @map("created_at")
-  updatedAt    DateTime   @updatedAt @map("updated_at")
-  roles        UserRole[]
-  memos        Memo[]     @relation("MemoAuthor")
-  @@map("users")
+ id BigInt @id @default(autoincrement())
+ username String @unique @db.VarChar(80)
+ passwordHash String @map("password_hash") @db.VarChar(255)
+ displayName String @map("display_name") @db.VarChar(100)
+ email String? @unique @db.VarChar(190)
+ phone String? @db.VarChar(40)
+ status UserStatus @default(PENDING)
+ departmentId BigInt? @map("department_id")
+ teamId BigInt? @map("team_id")
+ createdAt DateTime @default(now()) @map("created_at")
+ updatedAt DateTime @updatedAt @map("updated_at")
+ roles UserRole[]
+ department Department? @relation(fields:[departmentId], references:[id], onDelete:SetNull)
+ team Team? @relation(fields:[teamId], references:[id], onDelete:SetNull)
+ teamMemberships TeamMember[]
+ sessions Session[]
+ authoredMemos Memo[] @relation("MemoAuthor")
+ memoRecipients MemoRecipient[]
+ memoOpinions MemoOpinion[]
+ approvalsCreated ApprovalDocument[] @relation("ApprovalAuthor")
+ approvalHistories ApprovalHistory[]
+ memoForwardsSent MemoForward[] @relation("MemoForwardFrom")
+ memoForwardsReceived MemoForward[] @relation("MemoForwardTo")
+ approvalLines ApprovalLine[]
+ chatMemberships ChatMember[]
+ chatMessages ChatMessage[]
+ calendarEvents CalendarEvent[] @relation("EventCreator")
+ calendarInvites CalendarParticipant[]
+ calendarReminders CalendarReminder[]
+ notifications Notification[]
+ uploadedFiles StoredFile[]
+ auditLogs AuditLog[]
+ @@map("users")
 }
-
+model Session {
+ id BigInt @id @default(autoincrement())
+ tokenHash String @unique @map("token_hash") @db.Char(64)
+ userId BigInt @map("user_id")
+ expiresAt DateTime @map("expires_at")
+ createdAt DateTime @default(now()) @map("created_at")
+ user User @relation(fields:[userId], references:[id], onDelete:Cascade)
+ @@index([userId,expiresAt])
+ @@map("sessions")
+}
 model Role {
-  id    Int      @id @default(autoincrement())
-  code  RoleCode @unique
-  name  String   @db.VarChar(80)
-  users UserRole[]
-  @@map("roles")
+ id Int @id @default(autoincrement())
+ code RoleCode @unique
+ name String @db.VarChar(80)
+ users UserRole[]
+ @@map("roles")
 }
-
 model UserRole {
-  userId BigInt @map("user_id")
-  roleId Int    @map("role_id")
-  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
-  role   Role   @relation(fields: [roleId], references: [id], onDelete: Restrict)
-  @@id([userId, roleId])
-  @@map("user_roles")
+ userId BigInt @map("user_id")
+ roleId Int @map("role_id")
+ user User @relation(fields:[userId], references:[id], onDelete:Cascade)
+ role Role @relation(fields:[roleId], references:[id], onDelete:Restrict)
+ @@id([userId,roleId])
+ @@map("user_roles")
 }
-
 model Department {
-  id        BigInt   @id @default(autoincrement())
-  name      String   @db.VarChar(120)
-  createdAt DateTime @default(now()) @map("created_at")
-  teams     Team[]
-  @@map("departments")
+ id BigInt @id @default(autoincrement())
+ name String @db.VarChar(120)
+ description String? @db.Text
+ createdAt DateTime @default(now()) @map("created_at")
+ users User[]
+ teams Team[]
+ @@map("departments")
 }
-
 model Team {
-  id           BigInt     @id @default(autoincrement())
-  departmentId BigInt     @map("department_id")
-  name         String     @db.VarChar(120)
-  department   Department @relation(fields: [departmentId], references: [id], onDelete: Restrict)
-  @@index([departmentId])
-  @@map("teams")
+ id BigInt @id @default(autoincrement())
+ departmentId BigInt @map("department_id")
+ name String @db.VarChar(120)
+ createdAt DateTime @default(now()) @map("created_at")
+ department Department @relation(fields:[departmentId], references:[id], onDelete:Cascade)
+ users User[]
+ members TeamMember[]
+ @@index([departmentId])
+ @@map("teams")
 }
-
+model TeamMember {
+ teamId BigInt @map("team_id")
+ userId BigInt @map("user_id")
+ joinedAt DateTime @default(now()) @map("joined_at")
+ team Team @relation(fields:[teamId], references:[id], onDelete:Cascade)
+ user User @relation(fields:[userId], references:[id], onDelete:Cascade)
+ @@id([teamId,userId])
+ @@map("team_members")
+}
 model Memo {
-  id         BigInt   @id @default(autoincrement())
-  authorId   BigInt   @map("author_id")
-  title      String   @db.VarChar(200)
-  content    LongText
-  createdAt  DateTime @default(now()) @map("created_at")
-  updatedAt  DateTime @updatedAt @map("updated_at")
-  author     User     @relation("MemoAuthor", fields: [authorId], references: [id], onDelete: Restrict)
-  recipients MemoRecipient[]
-  opinions   MemoOpinion[]
-  @@index([authorId, createdAt])
-  @@map("memos")
+ id BigInt @id @default(autoincrement())
+ authorId BigInt @map("author_id")
+ title String @db.VarChar(200)
+ content String @db.LongText
+ departmentId BigInt? @map("department_id")
+ createdAt DateTime @default(now()) @map("created_at")
+ updatedAt DateTime @updatedAt @map("updated_at")
+ deletedAt DateTime? @map("deleted_at")
+ author User @relation("MemoAuthor", fields:[authorId], references:[id], onDelete:Restrict)
+ recipients MemoRecipient[]
+ forwards MemoForward[]
+ opinions MemoOpinion[]
+ files StoredFile[]
+ @@index([authorId,createdAt])
+ @@index([departmentId,createdAt])
+ @@map("memos")
 }
-
 model MemoRecipient {
-  id          BigInt    @id @default(autoincrement())
-  memoId      BigInt    @map("memo_id")
-  userId      BigInt    @map("user_id")
-  deliveredAt DateTime  @default(now()) @map("delivered_at")
-  readAt      DateTime? @map("read_at")
-  memo        Memo      @relation(fields: [memoId], references: [id], onDelete: Cascade)
-  @@unique([memoId, userId])
-  @@index([userId, deliveredAt])
-  @@map("memo_recipients")
+ id BigInt @id @default(autoincrement())
+ memoId BigInt @map("memo_id")
+ userId BigInt @map("user_id")
+ deliveredAt DateTime @default(now()) @map("delivered_at")
+ readAt DateTime? @map("read_at")
+ memo Memo @relation(fields:[memoId], references:[id], onDelete:Cascade)
+ user User @relation(fields:[userId], references:[id], onDelete:Cascade)
+ @@unique([memoId,userId])
+ @@index([userId,deliveredAt])
+ @@map("memo_recipients")
 }
-
+model MemoForward {
+ id BigInt @id @default(autoincrement())
+ memoId BigInt @map("memo_id")
+ fromUserId BigInt @map("from_user_id")
+ toUserId BigInt @map("to_user_id")
+ createdAt DateTime @default(now()) @map("created_at")
+ memo Memo @relation(fields:[memoId], references:[id], onDelete:Cascade)
+ fromUser User @relation("MemoForwardFrom", fields:[fromUserId], references:[id], onDelete:Restrict)
+ toUser User @relation("MemoForwardTo", fields:[toUserId], references:[id], onDelete:Restrict)
+ @@index([memoId,createdAt])
+ @@map("memo_forwards")
+}
 model MemoOpinion {
-  id        BigInt   @id @default(autoincrement())
-  memoId    BigInt   @map("memo_id")
-  authorId  BigInt   @map("author_id")
-  content   Text
-  createdAt DateTime @default(now()) @map("created_at")
-  memo      Memo     @relation(fields: [memoId], references: [id], onDelete: Cascade)
-  @@index([memoId, createdAt])
-  @@map("memo_opinions")
+ id BigInt @id @default(autoincrement())
+ memoId BigInt @map("memo_id")
+ authorId BigInt @map("author_id")
+ content String @db.Text
+ createdAt DateTime @default(now()) @map("created_at")
+ updatedAt DateTime @updatedAt @map("updated_at")
+ memo Memo @relation(fields:[memoId], references:[id], onDelete:Cascade)
+ author User @relation(fields:[authorId], references:[id], onDelete:Restrict)
+ files StoredFile[]
+ @@index([memoId,createdAt])
+ @@map("memo_opinions")
+}
+model StoredFile {
+ id BigInt @id @default(autoincrement())
+ originalName String @map("original_name") @db.VarChar(255)
+ storageName String @unique @map("storage_name") @db.VarChar(255)
+ mimeType String @map("mime_type") @db.VarChar(150)
+ size BigInt
+ uploaderId BigInt @map("uploader_id")
+ memoId BigInt? @map("memo_id")
+ opinionId BigInt? @map("opinion_id")
+ chatMessageId BigInt? @map("chat_message_id")
+ createdAt DateTime @default(now()) @map("created_at")
+ uploader User @relation(fields:[uploaderId], references:[id], onDelete:Restrict)
+ memo Memo? @relation(fields:[memoId], references:[id], onDelete:Cascade)
+ opinion MemoOpinion? @relation(fields:[opinionId], references:[id], onDelete:Cascade)
+ chatMessage ChatMessage? @relation(fields:[chatMessageId], references:[id], onDelete:Cascade)
+ @@index([memoId])
+ @@index([opinionId])
+ @@index([chatMessageId])
+ @@map("files")
+}
+model ApprovalTemplate {
+ id BigInt @id @default(autoincrement())
+ name String @db.VarChar(120)
+ description String? @db.Text
+ schema Json?
+ active Boolean @default(true)
+ createdAt DateTime @default(now()) @map("created_at")
+ documents ApprovalDocument[]
+ @@map("approval_templates")
+}
+model ApprovalDocument {
+ id BigInt @id @default(autoincrement())
+ authorId BigInt @map("author_id")
+ templateId BigInt? @map("template_id")
+ title String @db.VarChar(200)
+ content String @db.LongText
+ status ApprovalStatus @default(DRAFT)
+ submittedAt DateTime? @map("submitted_at")
+ completedAt DateTime? @map("completed_at")
+ createdAt DateTime @default(now()) @map("created_at")
+ updatedAt DateTime @updatedAt @map("updated_at")
+ author User @relation("ApprovalAuthor", fields:[authorId], references:[id], onDelete:Restrict)
+ template ApprovalTemplate? @relation(fields:[templateId], references:[id], onDelete:SetNull)
+ lines ApprovalLine[]
+ histories ApprovalHistory[]
+ @@index([authorId,status])
+ @@map("approval_documents")
+}
+model ApprovalLine {
+ id BigInt @id @default(autoincrement())
+ documentId BigInt @map("document_id")
+ approverId BigInt @map("approver_id")
+ sequence Int
+ action ApprovalAction?
+ comment String? @db.Text
+ actedAt DateTime? @map("acted_at")
+ document ApprovalDocument @relation(fields:[documentId], references:[id], onDelete:Cascade)
+ approver User @relation(fields:[approverId], references:[id], onDelete:Restrict)
+ @@unique([documentId,sequence])
+ @@index([approverId,action])
+ @@map("approval_lines")
+}
+model ApprovalHistory {
+ id BigInt @id @default(autoincrement())
+ documentId BigInt @map("document_id")
+ actorId BigInt @map("actor_id")
+ action String @db.VarChar(40)
+ comment String? @db.Text
+ createdAt DateTime @default(now()) @map("created_at")
+ document ApprovalDocument @relation(fields:[documentId], references:[id], onDelete:Cascade)
+ actor User @relation(fields:[actorId], references:[id], onDelete:Restrict)
+ @@index([documentId,createdAt])
+ @@map("approval_histories")
+}
+model ChatRoom {
+ id BigInt @id @default(autoincrement())
+ name String? @db.VarChar(120)
+ isGroup Boolean @default(true) @map("is_group")
+ createdBy BigInt @map("created_by")
+ createdAt DateTime @default(now()) @map("created_at")
+ members ChatMember[]
+ messages ChatMessage[]
+ @@map("chat_rooms")
+}
+model ChatMember {
+ roomId BigInt @map("room_id")
+ userId BigInt @map("user_id")
+ joinedAt DateTime @default(now()) @map("joined_at")
+ lastReadAt DateTime? @map("last_read_at")
+ room ChatRoom @relation(fields:[roomId], references:[id], onDelete:Cascade)
+ user User @relation(fields:[userId], references:[id], onDelete:Cascade)
+ @@id([roomId,userId])
+ @@map("chat_members")
+}
+model ChatMessage {
+ id BigInt @id @default(autoincrement())
+ roomId BigInt @map("room_id")
+ senderId BigInt @map("sender_id")
+ content String @db.Text
+ createdAt DateTime @default(now()) @map("created_at")
+ room ChatRoom @relation(fields:[roomId], references:[id], onDelete:Cascade)
+ sender User @relation(fields:[senderId], references:[id], onDelete:Restrict)
+ files StoredFile[]
+ @@index([roomId,createdAt])
+ @@map("chat_messages")
+}
+model CalendarEvent {
+ id BigInt @id @default(autoincrement())
+ title String @db.VarChar(200)
+ description String? @db.Text
+ scope CalendarScope
+ ownerId BigInt @map("owner_id")
+ departmentId BigInt? @map("department_id")
+ teamId BigInt? @map("team_id")
+ startsAt DateTime @map("starts_at")
+ endsAt DateTime @map("ends_at")
+ location String? @db.VarChar(255)
+ createdAt DateTime @default(now()) @map("created_at")
+ creator User @relation("EventCreator", fields:[ownerId], references:[id], onDelete:Restrict)
+ participants CalendarParticipant[]
+ reminders CalendarReminder[]
+ @@index([startsAt,endsAt,scope])
+ @@map("calendar_events")
+}
+model Notification {
+ id BigInt @id @default(autoincrement())
+ userId BigInt @map("user_id")
+ type NotificationType
+ title String @db.VarChar(200)
+ body String? @db.Text
+ targetType String? @map("target_type") @db.VarChar(80)
+ targetId String? @map("target_id") @db.VarChar(100)
+ readAt DateTime? @map("read_at")
+ createdAt DateTime @default(now()) @map("created_at")
+ user User @relation(fields:[userId], references:[id], onDelete:Cascade)
+ @@index([userId,readAt,createdAt])
+ @@map("notifications")
+}
+model AuditLog {
+ id BigInt @id @default(autoincrement())
+ actorUserId BigInt? @map("actor_user_id")
+ action String @db.VarChar(120)
+ targetType String? @map("target_type") @db.VarChar(80)
+ targetId String? @map("target_id") @db.VarChar(100)
+ ipAddress String? @map("ip_address") @db.VarChar(45)
+ beforeData Json? @map("before_data")
+ afterData Json? @map("after_data")
+ requestData Json? @map("request_data")
+ createdAt DateTime @default(now()) @map("created_at")
+ actor User? @relation(fields:[actorUserId], references:[id], onDelete:SetNull)
+ @@index([actorUserId,createdAt])
+ @@index([action,createdAt])
+ @@map("audit_logs")
+}
+model SystemSetting {
+ key String @id @db.VarChar(120)
+ value Json
+ updatedAt DateTime @updatedAt @map("updated_at")
+ @@map("system_settings")
+}
+model CalendarParticipant {
+ eventId BigInt @map("event_id")
+ userId BigInt @map("user_id")
+ invitedAt DateTime @default(now()) @map("invited_at")
+ event CalendarEvent @relation(fields:[eventId], references:[id], onDelete:Cascade)
+ user User @relation(fields:[userId], references:[id], onDelete:Cascade)
+ @@id([eventId,userId])
+ @@map("calendar_participants")
+}
+model CalendarReminder {
+ id BigInt @id @default(autoincrement())
+ eventId BigInt @map("event_id")
+ userId BigInt @map("user_id")
+ sentAt DateTime @default(now()) @map("sent_at")
+ event CalendarEvent @relation(fields:[eventId], references:[id], onDelete:Cascade)
+ user User @relation(fields:[userId], references:[id], onDelete:Cascade)
+ @@unique([eventId,userId])
+ @@map("calendar_reminders")
 }
 
-model AuditLog {
-  id          BigInt   @id @default(autoincrement())
-  actorUserId BigInt?  @map("actor_user_id")
-  action      String   @db.VarChar(120)
-  targetType  String?  @map("target_type") @db.VarChar(80)
-  targetId    String?  @map("target_id") @db.VarChar(100)
-  ipAddress   String?  @map("ip_address") @db.VarChar(45)
-  beforeData  Json?    @map("before_data")
-  afterData   Json?    @map("after_data")
-  requestData Json?    @map("request_data")
-  createdAt   DateTime @default(now()) @map("created_at")
-  @@index([actorUserId, createdAt])
-  @@index([action, createdAt])
-  @@map("audit_logs")
+model BackupRecord {
+ id BigInt @id @default(autoincrement())
+ filename String @db.VarChar(255)
+ filePath String @map("file_path") @db.VarChar(500)
+ size BigInt @default(0)
+ status String @db.VarChar(30)
+ error String? @db.Text
+ createdAt DateTime @default(now()) @map("created_at")
+ @@index([createdAt,status])
+ @@map("backup_records")
+}
+model SystemErrorLog {
+ id BigInt @id @default(autoincrement())
+ method String @db.VarChar(12)
+ path String @db.VarChar(500)
+ statusCode Int
+ message String @db.Text
+ stack String? @db.LongText
+ ipAddress String? @map("ip_address") @db.VarChar(45)
+ createdAt DateTime @default(now()) @map("created_at")
+ @@index([createdAt,statusCode])
+ @@map("system_error_logs")
 }

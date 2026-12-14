@@ -1,8 +1,44 @@
 {
   "name": "ecp-api",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
-  "scripts": {"start": "nest start", "start:dev": "nest start --watch", "build": "nest build"},
-  "dependencies": {"@nestjs/common": "^11.0.0", "@nestjs/core": "^11.0.0", "@nestjs/platform-express": "^11.0.0", "reflect-metadata": "^0.2.2", "rxjs": "^7.8.1"},
-  "devDependencies": {"@nestjs/cli": "^11.0.0", "@types/express": "^5.0.0", "@types/node": "^22.0.0", "typescript": "^5.7.0"}
+  "scripts": {
+    "start": "node dist/main.js",
+    "start:dev": "nest start --watch",
+    "build": "nest build",
+    "prisma:generate": "prisma generate --schema ../../prisma/schema.prisma",
+    "prisma:migrate": "prisma migrate dev --schema ../../prisma/schema.prisma",
+    "prisma:deploy": "prisma migrate deploy --schema ../../prisma/schema.prisma",
+    "prisma:seed": "prisma db seed --schema ../../prisma/schema.prisma",
+    "db:push": "prisma db push --schema ../../prisma/schema.prisma"
+  },
+  "dependencies": {
+    "@nestjs/common": "^11.0.0",
+    "@nestjs/core": "^11.0.0",
+    "@nestjs/platform-express": "^11.0.0",
+    "@prisma/client": "^6.19.0",
+    "class-transformer": "^0.5.1",
+    "class-validator": "^0.14.2",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.1",
+    "@nestjs/websockets": "^11.0.0",
+    "@nestjs/platform-socket.io": "^11.0.0",
+    "socket.io": "^4.8.1",
+    "@nestjs/schedule": "^5.0.1",
+    "prisma": "^6.19.0",
+    "tsx": "^4.19.2",
+    "dotenv": "^16.4.7",
+    "@nestjs/throttler": "^6.4.0",
+    "helmet": "^8.1.0"
+  },
+  "devDependencies": {
+    "@nestjs/cli": "^11.0.0",
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0",
+    "@types/multer": "^1.4.12"
+  },
+  "prisma": {
+    "seed": "tsx ../../prisma/seed.ts"
+  }
 }

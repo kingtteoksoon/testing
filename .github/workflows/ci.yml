@@ -1,0 +1,67 @@
+name: Build and validate
+on:
+  push:
+    branches: ["main", "feature/**"]
+  pull_request:
+    branches: ["main"]
+jobs:
+  api:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: enterprise-collaboration-platform/apps/api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install
+      - run: npx prisma validate --schema ../../prisma/schema.prisma
+        env:
+          DATABASE_URL: mysql://ecp_user:ecp_password@localhost:3306/ecp
+      - run: npx prisma generate --schema ../../prisma/schema.prisma
+      - run: npm run build
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: enterprise-collaboration-platform/apps/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install
+      - run: npm run build
+        env:
+          NEXT_PUBLIC_API_URL: http://localhost:4000
+
+  containers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Compose configuration
+        working-directory: enterprise-collaboration-platform
+        run: docker compose config
+        env:
+          MYSQL_ROOT_PASSWORD: ci-root-password
+          MYSQL_PASSWORD: ci-app-password
+          BOOTSTRAP_ADMIN_USERNAME: ci-admin
+          BOOTSTRAP_ADMIN_PASSWORD: ci-admin-password-at-least-14
+          BOOTSTRAP_SERVER_ADMIN_USERNAME: ci-server
+          BOOTSTRAP_SERVER_ADMIN_PASSWORD: ci-server-password-at-least-14
+          WEB_ORIGIN: http://localhost:3000,http://localhost
+          NEXT_PUBLIC_API_URL: http://localhost:4000
+      - name: Build API and Web images
+        working-directory: enterprise-collaboration-platform
+        run: docker compose build api web
+        env:
+          MYSQL_ROOT_PASSWORD: ci-root-password
+          MYSQL_PASSWORD: ci-app-password
+          BOOTSTRAP_ADMIN_USERNAME: ci-admin
+          BOOTSTRAP_ADMIN_PASSWORD: ci-admin-password-at-least-14
+          BOOTSTRAP_SERVER_ADMIN_USERNAME: ci-server
+          BOOTSTRAP_SERVER_ADMIN_PASSWORD: ci-server-password-at-least-14
+          WEB_ORIGIN: http://localhost:3000,http://localhost
+          NEXT_PUBLIC_API_URL: http://localhost:4000
