@@ -105,6 +105,21 @@ export class PlatformController {
     if (this.has(a, "TEAM_LEADER") && !this.has(a, "SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD")) where.teamId = a.teamId;
     return this.db.user.findMany({ where, select: { id: true, username: true, displayName: true, email: true, status: true, departmentId: true, teamId: true, createdAt: true, roles: { include: { role: true } } }, orderBy: { createdAt: "desc" } });
   }
+  @Put("users/me/profile") async updateMyProfile(@Body() b: any, @Req() req: Request) {
+    const a = await this.actor(req);
+    const before = await this.db.user.findUnique({ where: { id: a.id } });
+    const row = await this.db.user.update({ where: { id: a.id }, data: { displayName: b.displayName ?? undefined, email: b.email ?? undefined, phone: b.phone ?? undefined } });
+    await this.audit(req, a, "PROFILE_UPDATE", "user", String(a.id), before ? { displayName: before.displayName, email: before.email } : null, { displayName: row.displayName, email: row.email });
+    return { id: row.id, username: row.username, displayName: row.displayName, email: row.email, phone: row.phone };
+  }
+  @Put("users/:id/profile") async updateUserProfile(@Param("id") id: string, @Body() b: any, @Req() req: Request) {
+    const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN");
+    const before = await this.db.user.findUnique({ where: { id: BigInt(id) } });
+    if (!before) throw new NotFoundException("회원을 찾을 수 없습니다.");
+    const row = await this.db.user.update({ where: { id: BigInt(id) }, data: { displayName: b.displayName ?? undefined, email: b.email ?? undefined, phone: b.phone ?? undefined } });
+    await this.audit(req, a, "USER_PROFILE_UPDATE", "user", id, { displayName: before.displayName, email: before.email }, { displayName: row.displayName, email: row.email });
+    return row;
+  }
   @Put("users/:id/status") async userStatus(@Param("id") id: string, @Body() b: any, @Req() req: Request) {
     const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN");
     if (!["APPROVED", "REJECTED", "SUSPENDED", "WITHDRAWN"].includes(b.status)) throw new BadRequestException("허용되지 않는 회원 상태입니다.");
@@ -154,12 +169,16 @@ export class PlatformController {
   }
   @Post("teams") async createTeam(@Body() b: any, @Req() req: Request) {
     const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD");
+    if (this.has(a, "DEPARTMENT_HEAD") && !this.has(a, "SUPER_ADMIN", "COMPANY_ADMIN") && String(a.departmentId) !== String(b.departmentId)) throw new ForbiddenException("소속 부서만 관리할 수 있습니다.");
     const row = await this.db.team.create({ data: { name: String(b.name), departmentId: BigInt(b.departmentId) } });
     await this.db.chatRoom.create({ data: { name: `TEAM:${row.id} ${row.name}`, createdBy: a.id, members: { create: { userId: a.id } } } });
     await this.audit(req, a, "TEAM_CREATE", "team", String(row.id), null, b); return row;
   }
   @Put("teams/:id") async updateTeam(@Param("id") id: string, @Body() b: any, @Req() req: Request) {
     const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD", "TEAM_LEADER");
+    const current = await this.db.team.findUnique({ where: { id: BigInt(id) } }); if (!current) throw new NotFoundException();
+    if (this.has(a, "TEAM_LEADER") && !this.has(a, "SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD") && String(a.teamId) !== id) throw new ForbiddenException();
+    if (this.has(a, "DEPARTMENT_HEAD") && !this.has(a, "SUPER_ADMIN", "COMPANY_ADMIN") && String(a.departmentId) !== String(current.departmentId)) throw new ForbiddenException();
     const row = await this.db.team.update({ where: { id: BigInt(id) }, data: { name: b.name, departmentId: b.departmentId ? BigInt(b.departmentId) : undefined } });
     await this.audit(req, a, "TEAM_UPDATE", "team", id, null, b); return row;
   }
@@ -167,6 +186,8 @@ export class PlatformController {
     const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD", "TEAM_LEADER");
     const teamId = BigInt(id); const team = await this.db.team.findUnique({ where: { id: teamId } });
     if (!team) throw new NotFoundException("팀을 찾을 수 없습니다.");
+    if (this.has(a, "TEAM_LEADER") && !this.has(a, "SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD") && String(a.teamId) !== id) throw new ForbiddenException();
+    if (this.has(a, "DEPARTMENT_HEAD") && !this.has(a, "SUPER_ADMIN", "COMPANY_ADMIN") && String(a.departmentId) !== String(team.departmentId)) throw new ForbiddenException();
     const room = await this.db.chatRoom.findFirst({ where: { name: { startsWith: `TEAM:${id} ` } } });
     for (const raw of b.userIds ?? []) {
       const userId = BigInt(raw);
@@ -187,6 +208,8 @@ export class PlatformController {
   }
   @Delete("teams/:id") async deleteTeam(@Param("id") id: string, @Req() req: Request) {
     const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD");
+    const current = await this.db.team.findUnique({ where: { id: BigInt(id) } }); if (!current) throw new NotFoundException();
+    if (this.has(a, "DEPARTMENT_HEAD") && !this.has(a, "SUPER_ADMIN", "COMPANY_ADMIN") && String(a.departmentId) !== String(current.departmentId)) throw new ForbiddenException();
     await this.db.team.delete({ where: { id: BigInt(id) } }); await this.audit(req, a, "TEAM_DELETE", "team", id); return { ok: true };
   }
 
