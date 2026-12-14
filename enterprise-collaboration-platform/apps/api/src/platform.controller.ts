@@ -3,6 +3,7 @@ import {
   Param, Post, Put, Delete, Req, Res, UnauthorizedException, UseInterceptors,
   UploadedFile
 } from "@nestjs/common";
+import { Throttle } from "@nestjs/throttler";
 import { FileInterceptor } from "@nestjs/platform-express";
 import type { Request, Response } from "express";
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from "crypto";
@@ -74,6 +75,7 @@ export class PlatformController {
 
   @Get("health") health() { return { status: "ok", service: "ecp-api", time: new Date().toISOString() }; }
 
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @Post("auth/register") async register(@Body() b: any, @Req() req: Request) {
     if (!b.username || !b.password || !b.displayName || String(b.password).length < 10) throw new BadRequestException("아이디, 이름, 10자 이상의 비밀번호가 필요합니다.");
     const exists = await this.db.user.findFirst({ where: { OR: [{ username: String(b.username) }, ...(b.email ? [{ email: String(b.email) }] : [])] } });
@@ -84,6 +86,7 @@ export class PlatformController {
     await this.db.auditLog.create({ data: { actorUserId: u.id, action: "USER_REGISTER", targetType: "user", targetId: String(u.id), ipAddress: req.ip, afterData: { username: u.username } } });
     return { id: u.id, status: u.status, message: "가입 신청이 완료되었습니다. 관리자 승인 후 이용할 수 있습니다." };
   }
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @Post("auth/login") async login(@Body() b: any, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const u = await this.db.user.findUnique({ where: { username: String(b.username ?? "") }, include: { roles: { include: { role: true } } } });
     if (!u || !this.verifyPassword(String(b.password ?? ""), u.passwordHash)) throw new UnauthorizedException("아이디 또는 비밀번호가 올바르지 않습니다.");
