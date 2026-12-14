@@ -44,7 +44,7 @@ cp .env.example .env
 docker compose up --build -d
 ```
 
-5. 웹은 `http://localhost:3000`, API 상태 확인은 `http://localhost:4000/api/health`에서 확인합니다.
+5. 웹은 `http://localhost:3000`, Nginx 진입점은 `http://localhost`, API 상태 확인은 `http://localhost:4000/api/health`에서 확인합니다. 운영 배포에서는 방화벽에서 Nginx 진입 포트만 외부에 공개하는 구성을 권장합니다.
 
 첫 실행 시 API 컨테이너가 Prisma 스키마를 데이터베이스에 반영하고 기본 양식 및 환경변수로 지정한 최고 관리자·서버 관리자 계정을 생성합니다. 초기 관리자 계정은 `.env`에서 직접 설정해야 하며 기본 비밀번호는 제공하지 않습니다.
 
@@ -85,7 +85,7 @@ npm run dev
 | `NEXT_PUBLIC_API_URL` | 브라우저에서 접근할 API 주소 |
 | `STORAGE_DIR` | 업로드 파일 및 백업 저장 경로 |
 
-운영 환경에서는 `NEXT_PUBLIC_API_URL`과 `WEB_ORIGIN`을 실제 HTTPS 도메인에 맞춰 설정하고, TLS 인증서를 Nginx 또는 앞단 로드밸런서에 적용해야 합니다. DB 포트와 Redis 포트는 기본 Compose 설정에서 로컬 호스트에만 바인딩됩니다.
+운영 환경에서는 `NEXT_PUBLIC_API_URL`과 `WEB_ORIGIN`을 실제 HTTPS 도메인에 맞춰 설정하고, TLS 인증서를 Nginx 또는 앞단 로드밸런서에 적용해야 합니다. 현재 Nginx 설정은 HTTP 리버스 프록시 템플릿이며 인증서 발급·HTTPS 서버 블록은 배포 도메인에 맞춰 추가해야 합니다. DB 포트와 Redis 포트는 기본 Compose 설정에서 로컬 호스트에만 바인딩됩니다.
 
 ## 저장 및 운영 정책
 
