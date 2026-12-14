@@ -129,8 +129,9 @@ export class PlatformController {
   }
   @Put("users/:id/profile") async updateUserProfile(@Param("id") id: string, @Body() b: any, @Req() req: Request) {
     const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN");
-    const before = await this.db.user.findUnique({ where: { id: BigInt(id) } });
+    const before = await this.db.user.findUnique({ where: { id: BigInt(id) }, include: { roles: { include: { role: true } } } });
     if (!before) throw new NotFoundException("회원을 찾을 수 없습니다.");
+    if (before.roles.some(x => x.role.code === "SERVER_ADMIN")) throw new ForbiddenException("서버 관리자 계정은 기업 관리자가 변경할 수 없습니다.");
     const row = await this.db.user.update({ where: { id: BigInt(id) }, data: { displayName: b.displayName ?? undefined, email: b.email ?? undefined, phone: b.phone ?? undefined } });
     await this.audit(req, a, "USER_PROFILE_UPDATE", "user", id, { displayName: before.displayName, email: before.email }, { displayName: row.displayName, email: row.email });
     return row;
@@ -148,7 +149,17 @@ export class PlatformController {
   }
   @Put("users/:id/organization") async assignUser(@Param("id") id: string, @Body() b: any, @Req() req: Request) {
     const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN");
-    const updated = await this.db.user.update({ where: { id: BigInt(id) }, data: { departmentId: b.departmentId ? BigInt(b.departmentId) : null, teamId: b.teamId ? BigInt(b.teamId) : null } });
+    const target = await this.db.user.findUnique({ where: { id: BigInt(id), roles: { none: { role: { code: "SERVER_ADMIN" } } } } });
+    if (!target) throw new NotFoundException("회원을 찾을 수 없습니다.");
+    const teamId = b.teamId ? BigInt(b.teamId) : null;
+    const departmentId = b.departmentId ? BigInt(b.departmentId) : null;
+    const updated = await this.db.user.update({ where: { id: BigInt(id) }, data: { departmentId, teamId } });
+    await this.db.teamMember.deleteMany({ where: { userId: updated.id } });
+    if (teamId) {
+      await this.db.teamMember.upsert({ where: { teamId_userId: { teamId, userId: updated.id } }, create: { teamId, userId: updated.id }, update: {} });
+      const room = await this.db.chatRoom.findFirst({ where: { name: { startsWith: `TEAM:${teamId} ` } } });
+      if (room) await this.db.chatMember.upsert({ where: { roomId_userId: { roomId: room.id, userId: updated.id } }, create: { roomId: room.id, userId: updated.id }, update: {} });
+    }
     await this.audit(req, a, "USER_ORGANIZATION_CHANGE", "user", id, null, b); return updated;
   }
   @Put("users/:id/roles") async assignRoles(@Param("id") id: string, @Body() b: any, @Req() req: Request) {
