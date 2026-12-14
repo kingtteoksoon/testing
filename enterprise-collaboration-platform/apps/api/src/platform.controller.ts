@@ -154,12 +154,35 @@ export class PlatformController {
   @Post("teams") async createTeam(@Body() b: any, @Req() req: Request) {
     const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD");
     const row = await this.db.team.create({ data: { name: String(b.name), departmentId: BigInt(b.departmentId) } });
+    await this.db.chatRoom.create({ data: { name: `TEAM:${row.id} ${row.name}`, createdBy: a.id, members: { create: { userId: a.id } } } });
     await this.audit(req, a, "TEAM_CREATE", "team", String(row.id), null, b); return row;
   }
   @Put("teams/:id") async updateTeam(@Param("id") id: string, @Body() b: any, @Req() req: Request) {
     const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD", "TEAM_LEADER");
     const row = await this.db.team.update({ where: { id: BigInt(id) }, data: { name: b.name, departmentId: b.departmentId ? BigInt(b.departmentId) : undefined } });
     await this.audit(req, a, "TEAM_UPDATE", "team", id, null, b); return row;
+  }
+  @Post("teams/:id/members") async addTeamMembers(@Param("id") id: string, @Body() b: any, @Req() req: Request) {
+    const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD", "TEAM_LEADER");
+    const teamId = BigInt(id); const team = await this.db.team.findUnique({ where: { id: teamId } });
+    if (!team) throw new NotFoundException("팀을 찾을 수 없습니다.");
+    const room = await this.db.chatRoom.findFirst({ where: { name: { startsWith: `TEAM:${id} ` } } });
+    for (const raw of b.userIds ?? []) {
+      const userId = BigInt(raw);
+      await this.db.user.update({ where: { id: userId }, data: { departmentId: team.departmentId, teamId } });
+      await this.db.teamMember.upsert({ where: { teamId_userId: { teamId, userId } }, create: { teamId, userId }, update: {} });
+      if (room) await this.db.chatMember.upsert({ where: { roomId_userId: { roomId: room.id, userId } }, create: { roomId: room.id, userId }, update: {} });
+    }
+    await this.audit(req, a, "TEAM_MEMBERS_ADD", "team", id, null, b); return { ok: true };
+  }
+  @Delete("teams/:id/members/:userId") async removeTeamMember(@Param("id") id: string, @Param("userId") userId: string, @Req() req: Request) {
+    const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD", "TEAM_LEADER");
+    const teamId = BigInt(id), uid = BigInt(userId);
+    await this.db.teamMember.deleteMany({ where: { teamId, userId: uid } });
+    await this.db.user.update({ where: { id: uid }, data: { teamId: null } });
+    const room = await this.db.chatRoom.findFirst({ where: { name: { startsWith: `TEAM:${id} ` } } });
+    if (room) await this.db.chatMember.deleteMany({ where: { roomId: room.id, userId: uid } });
+    await this.audit(req, a, "TEAM_MEMBER_REMOVE", "team", id, null, { userId }); return { ok: true };
   }
   @Delete("teams/:id") async deleteTeam(@Param("id") id: string, @Req() req: Request) {
     const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD");
