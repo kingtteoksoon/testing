@@ -280,9 +280,11 @@ export class PlatformController {
   }
   @Post("memos") async createMemo(@Body() b: any, @Req() req: Request) {
     const a = await this.actor(req); if (!b.title || !b.content) throw new BadRequestException("제목과 내용을 입력하세요.");
+    const memoDepartmentId = b.departmentId ? BigInt(b.departmentId) : a.departmentId;
+    if (memoDepartmentId && memoDepartmentId !== a.departmentId && !this.has(a, "SUPER_ADMIN", "COMPANY_ADMIN")) throw new ForbiddenException("소속 부서 메모만 작성할 수 있습니다.");
     const ids: bigint[] = Array.from(new Set<bigint>((b.recipientIds ?? []).map((x: any) => BigInt(x))));
     await this.assertApprovedUsers(ids);
-    const row = await this.db.memo.create({ data: { authorId: a.id, title: String(b.title), content: String(b.content), departmentId: b.departmentId ? BigInt(b.departmentId) : a.departmentId, recipients: { create: ids.map((userId: bigint) => ({ userId })) } }, include: { recipients: true } });
+    const row = await this.db.memo.create({ data: { authorId: a.id, title: String(b.title), content: String(b.content), departmentId: memoDepartmentId, recipients: { create: ids.map((userId: bigint) => ({ userId })) } }, include: { recipients: true } });
     for (const id of ids) await this.notify(id, "MEMO", "새 메모가 도착했습니다.", row.title, "memo", String(row.id));
     await this.audit(req, a, "MEMO_CREATE", "memo", String(row.id), null, { title: row.title, recipientIds: ids.map(String) }); return row;
   }
@@ -478,6 +480,7 @@ export class PlatformController {
   @Post("chats/:id/members") async addChatMembers(@Param("id") id: string, @Body() b: any, @Req() req: Request) {
     const a = await this.actor(req); const roomId = BigInt(id);
     const owner = await this.db.chatRoom.findUnique({ where: { id: roomId } });
+    await this.assertApprovedUsers((b.userIds ?? []).map((x: any) => BigInt(x)));
     const isMember = await this.db.chatMember.findUnique({ where: { roomId_userId: { roomId, userId: a.id } } });
     if (!owner || (!isMember && owner.createdBy !== a.id)) throw new ForbiddenException();
     for (const uid of b.userIds ?? []) await this.db.chatMember.upsert({ where: { roomId_userId: { roomId, userId: BigInt(uid) } }, create: { roomId, userId: BigInt(uid) }, update: {} });
@@ -510,6 +513,7 @@ export class PlatformController {
     if (endsAt <= startsAt) throw new BadRequestException("일정 종료 시간은 시작 시간보다 늦어야 합니다.");
     const row = await this.db.calendarEvent.update({ where: { id: old.id }, data: { title: b.title, description: b.description, startsAt, endsAt, location: b.location } });
     if (Array.isArray(b.participantIds)) {
+      await this.assertApprovedUsers(b.participantIds.map((x: any) => BigInt(x)));
       await this.db.calendarParticipant.deleteMany({ where: { eventId: old.id } });
       const ids = [...new Set(b.participantIds.map((x: string) => String(x)))];
       for (const uid of ids) {
