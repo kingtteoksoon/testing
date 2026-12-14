@@ -61,7 +61,7 @@ export class PlatformController {
     await this.db.notification.create({ data: { userId, type, title, body, targetType, targetId } });
   }
   private async memoAccess(id: bigint, a: Actor) {
-    const memo = await this.db.memo.findFirst({ where: { id, deletedAt: null }, include: { author: { select: { id: true, displayName: true, username: true } }, recipients: { include: { user: { select: { id: true, displayName: true, username: true } } } }, opinions: { include: { author: { select: { id: true, displayName: true } }, files: true }, orderBy: { createdAt: "asc" } }, forwards: true, files: true } });
+    const memo = await this.db.memo.findFirst({ where: { id, deletedAt: null }, include: { author: { select: { id: true, displayName: true, username: true } }, recipients: { include: { user: { select: { id: true, displayName: true, username: true } } } }, opinions: { include: { author: { select: { id: true, displayName: true } }, files: true }, orderBy: { createdAt: "asc" } }, forwards: { include: { fromUser: { select: { id: true, displayName: true } }, toUser: { select: { id: true, displayName: true } } } }, files: true } });
     if (!memo) throw new NotFoundException("메모를 찾을 수 없습니다.");
     const access = memo.authorId === a.id || memo.recipients.some(x => x.userId === a.id) ||
       (memo.departmentId !== null && memo.departmentId === a.departmentId);
@@ -318,7 +318,7 @@ export class PlatformController {
     const a = await this.actor(req);
     const doc = await this.db.approvalDocument.findUnique({ where: { id: BigInt(id) }, include: { lines: true } });
     if (!doc || (doc.authorId !== a.id && !doc.lines.some(x => x.approverId === a.id))) throw new ForbiddenException();
-    return this.db.approvalHistory.findMany({ where: { documentId: BigInt(id) }, orderBy: { createdAt: "asc" } });
+    return this.db.approvalHistory.findMany({ where: { documentId: BigInt(id) }, include: { actor: { select: { id: true, displayName: true } } }, orderBy: { createdAt: "asc" } });
   }
   @Get("approvals") async approvals(@Req() req: Request) {
     const a = await this.actor(req);
