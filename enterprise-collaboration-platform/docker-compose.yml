@@ -44,7 +44,7 @@ services:
       BOOTSTRAP_SERVER_ADMIN_USERNAME: ${BOOTSTRAP_SERVER_ADMIN_USERNAME}
       BOOTSTRAP_SERVER_ADMIN_PASSWORD: ${BOOTSTRAP_SERVER_ADMIN_PASSWORD}
     ports:
-      - "4000:4000"
+      - "127.0.0.1:4000:4000"
     volumes:
       - app_storage:/data
     depends_on:
@@ -62,7 +62,7 @@ services:
       NODE_ENV: production
       PORT: 3000
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     depends_on:
       - api
 
