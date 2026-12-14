@@ -321,6 +321,18 @@ export class PlatformController {
     }
     await this.audit(req, a, "APPROVAL_ACT", "approval", id, null, { action: b.action, comment: b.comment }); return { ok: true };
   }
+  @Post("approvals/:id/resubmit") async resubmitApproval(@Param("id") id: string, @Req() req: Request) {
+    const a = await this.actor(req);
+    const doc = await this.db.approvalDocument.findUnique({ where: { id: BigInt(id) }, include: { lines: { orderBy: { sequence: "asc" } } } });
+    if (!doc || doc.authorId !== a.id || !["REJECTED", "RECALLED"].includes(doc.status) || doc.lines.length === 0) throw new BadRequestException("재상신할 수 없는 문서입니다.");
+    await this.db.$transaction(async tx => {
+      await tx.approvalLine.updateMany({ where: { documentId: doc.id }, data: { action: null, comment: null, actedAt: null } });
+      await tx.approvalDocument.update({ where: { id: doc.id }, data: { status: "PENDING", submittedAt: new Date(), completedAt: null } });
+      await tx.approvalHistory.create({ data: { documentId: doc.id, actorId: a.id, action: "RESUBMIT" } });
+    });
+    await this.notify(doc.lines[0].approverId, "APPROVAL", "결재 문서가 재상신되었습니다.", doc.title, "approval", id);
+    await this.audit(req, a, "APPROVAL_RESUBMIT", "approval", id); return { ok: true };
+  }
   @Post("approvals/:id/recall") async recallApproval(@Param("id") id: string, @Req() req: Request) {
     const a = await this.actor(req); const d = await this.db.approvalDocument.findUnique({ where: { id: BigInt(id) } });
     if (!d || d.authorId !== a.id || !["PENDING", "IN_PROGRESS"].includes(d.status)) throw new BadRequestException("회수할 수 없는 문서입니다.");
