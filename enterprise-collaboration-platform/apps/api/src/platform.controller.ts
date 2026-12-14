@@ -219,7 +219,7 @@ export class PlatformController {
   }
   @Post("memos") async createMemo(@Body() b: any, @Req() req: Request) {
     const a = await this.actor(req); if (!b.title || !b.content) throw new BadRequestException("제목과 내용을 입력하세요.");
-    const ids = [...new Set((b.recipientIds ?? []).map((x: any) => BigInt(x)))];
+    const ids: bigint[] = Array.from(new Set<bigint>((b.recipientIds ?? []).map((x: any) => BigInt(x))));
     const row = await this.db.memo.create({ data: { authorId: a.id, title: String(b.title), content: String(b.content), departmentId: b.departmentId ? BigInt(b.departmentId) : a.departmentId, recipients: { create: ids.map((userId: bigint) => ({ userId })) } }, include: { recipients: true } });
     for (const id of ids) await this.notify(id, "MEMO", "새 메모가 도착했습니다.", row.title, "memo", String(row.id));
     await this.audit(req, a, "MEMO_CREATE", "memo", String(row.id), null, { title: row.title, recipientIds: ids.map(String) }); return row;
@@ -243,7 +243,7 @@ export class PlatformController {
   }
   @Post("memos/:id/recipients") async addRecipients(@Param("id") id: string, @Body() b: any, @Req() req: Request) {
     const a = await this.actor(req); const memo = await this.memoAccess(BigInt(id), a);
-    const ids = [...new Set((b.userIds ?? []).map((x: any) => BigInt(x)))];
+    const ids: bigint[] = Array.from(new Set<bigint>((b.userIds ?? []).map((x: any) => BigInt(x))));
     for (const userId of ids) {
       await this.db.memoRecipient.upsert({ where: { memoId_userId: { memoId: BigInt(id), userId } }, create: { memoId: BigInt(id), userId }, update: {} });
       await this.notify(userId, "MEMO", "전달된 메모가 있습니다.", memo.title, "memo", id);
@@ -408,7 +408,8 @@ export class PlatformController {
 
   @Get("calendar") async calendar(@Req() req: Request) {
     const a = await this.actor(req);
-    return this.db.calendarEvent.findMany({ where: { OR: [{ ownerId: a.id }, { participants: { some: { userId: a.id } } }, { scope: "COMPANY" }, ...(a.departmentId ? [{ scope: "DEPARTMENT", departmentId: a.departmentId }] : []), ...(a.teamId ? [{ scope: "TEAM", teamId: a.teamId }] : [])] }, include: { participants: { include: { user: { select: { id: true, displayName: true } } } } }, orderBy: { startsAt: "asc" } });
+    const where: any = { OR: [{ ownerId: a.id }, { participants: { some: { userId: a.id } } }, { scope: "COMPANY" }, ...(a.departmentId ? [{ scope: "DEPARTMENT", departmentId: a.departmentId }] : []), ...(a.teamId ? [{ scope: "TEAM", teamId: a.teamId }] : [])] };
+    return this.db.calendarEvent.findMany({ where, include: { participants: { include: { user: { select: { id: true, displayName: true } } } } }, orderBy: { startsAt: "asc" } });
   }
   @Post("calendar") async createEvent(@Body() b: any, @Req() req: Request) {
     const a = await this.actor(req); if (!b.title || !b.startsAt || !b.endsAt) throw new BadRequestException("일정 제목과 시작·종료 시간이 필요합니다.");
