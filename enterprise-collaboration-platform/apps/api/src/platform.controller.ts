@@ -315,7 +315,7 @@ export class PlatformController {
 
   @Get("calendar") async calendar(@Req() req: Request) {
     const a = await this.actor(req);
-    return this.db.calendarEvent.findMany({ where: { OR: [{ ownerId: a.id }, { scope: "COMPANY" }, ...(a.departmentId ? [{ scope: "DEPARTMENT", departmentId: a.departmentId }] : []), ...(a.teamId ? [{ scope: "TEAM", teamId: a.teamId }] : [])] }, orderBy: { startsAt: "asc" } });
+    return this.db.calendarEvent.findMany({ where: { OR: [{ ownerId: a.id }, { participants: { some: { userId: a.id } } }, { scope: "COMPANY" }, ...(a.departmentId ? [{ scope: "DEPARTMENT", departmentId: a.departmentId }] : []), ...(a.teamId ? [{ scope: "TEAM", teamId: a.teamId }] : [])] }, include: { participants: { include: { user: { select: { id: true, displayName: true } } } } }, orderBy: { startsAt: "asc" } });
   }
   @Post("calendar") async createEvent(@Body() b: any, @Req() req: Request) {
     const a = await this.actor(req); if (!b.title || !b.startsAt || !b.endsAt) throw new BadRequestException("일정 제목과 시작·종료 시간이 필요합니다.");
@@ -323,7 +323,8 @@ export class PlatformController {
     if (scope === "COMPANY") this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN");
     if (scope === "DEPARTMENT") this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD");
     if (scope === "TEAM") this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD", "TEAM_LEADER");
-    const row = await this.db.calendarEvent.create({ data: { title: b.title, description: b.description, scope, ownerId: a.id, departmentId: scope === "DEPARTMENT" ? a.departmentId : b.departmentId ? BigInt(b.departmentId) : null, teamId: scope === "TEAM" ? a.teamId : b.teamId ? BigInt(b.teamId) : null, startsAt: new Date(b.startsAt), endsAt: new Date(b.endsAt), location: b.location } });
+    const row = await this.db.calendarEvent.create({ data: { title: b.title, description: b.description, scope, ownerId: a.id, departmentId: scope === "DEPARTMENT" ? a.departmentId : b.departmentId ? BigInt(b.departmentId) : null, teamId: scope === "TEAM" ? a.teamId : b.teamId ? BigInt(b.teamId) : null, startsAt: new Date(b.startsAt), endsAt: new Date(b.endsAt), location: b.location, participants: { create: (b.participantIds ?? []).map((id: string) => ({ userId: BigInt(id) })) } }, include: { participants: true } });
+    for (const participant of row.participants) await this.notify(participant.userId, "CALENDAR", "새 일정에 초대되었습니다.", row.title, "calendar_event", String(row.id));
     await this.audit(req, a, "CALENDAR_CREATE", "calendar_event", String(row.id)); return row;
   }
   @Put("calendar/:id") async updateEvent(@Param("id") id: string, @Body() b: any, @Req() req: Request) {
