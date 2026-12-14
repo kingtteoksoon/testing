@@ -483,7 +483,9 @@ export class PlatformController {
     const scope = b.scope ?? "PERSONAL";
     if (scope === "COMPANY") this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN");
     if (scope === "DEPARTMENT") this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD");
-    if (scope === "TEAM") this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD", "TEAM_LEADER");
+    if (scope === "TEAM") { this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD", "TEAM_LEADER"); if (!a.teamId) throw new BadRequestException("팀에 소속된 계정만 팀 일정을 등록할 수 있습니다."); }
+    if (scope === "DEPARTMENT" && !a.departmentId) throw new BadRequestException("부서에 소속된 계정만 부서 일정을 등록할 수 있습니다.");
+    if (new Date(b.endsAt) <= new Date(b.startsAt)) throw new BadRequestException("일정 종료 시간은 시작 시간보다 늦어야 합니다.");
     const row = await this.db.calendarEvent.create({ data: { title: b.title, description: b.description, scope, ownerId: a.id, departmentId: scope === "DEPARTMENT" ? a.departmentId : b.departmentId ? BigInt(b.departmentId) : null, teamId: scope === "TEAM" ? a.teamId : b.teamId ? BigInt(b.teamId) : null, startsAt: new Date(b.startsAt), endsAt: new Date(b.endsAt), location: b.location, participants: { create: (b.participantIds ?? []).map((id: string) => ({ userId: BigInt(id) })) } }, include: { participants: true } });
     for (const participant of row.participants) await this.notify(participant.userId, "CALENDAR", "새 일정에 초대되었습니다.", row.title, "calendar_event", String(row.id));
     await this.audit(req, a, "CALENDAR_CREATE", "calendar_event", String(row.id)); return row;
