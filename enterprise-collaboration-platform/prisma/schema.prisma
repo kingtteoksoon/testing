@@ -61,6 +61,7 @@ model User {
  roles UserRole[]
  department Department? @relation(fields:[departmentId], references:[id], onDelete:SetNull)
  team Team? @relation(fields:[teamId], references:[id], onDelete:SetNull)
+ teamMemberships TeamMember[]
  sessions Session[]
  authoredMemos Memo[] @relation("MemoAuthor")
  memoRecipients MemoRecipient[]
@@ -132,7 +133,7 @@ model Memo {
  id BigInt @id @default(autoincrement())
  authorId BigInt @map("author_id")
  title String @db.VarChar(200)
- content LongText
+ content String @db.LongText
  departmentId BigInt? @map("department_id")
  createdAt DateTime @default(now()) @map("created_at")
  updatedAt DateTime @updatedAt @map("updated_at")
@@ -172,7 +173,7 @@ model MemoOpinion {
  id BigInt @id @default(autoincrement())
  memoId BigInt @map("memo_id")
  authorId BigInt @map("author_id")
- content Text
+ content String @db.Text
  createdAt DateTime @default(now()) @map("created_at")
  updatedAt DateTime @updatedAt @map("updated_at")
  memo Memo @relation(fields:[memoId], references:[id], onDelete:Cascade)
