@@ -209,7 +209,7 @@ model ApprovalDocument {
  authorId BigInt @map("author_id")
  templateId BigInt? @map("template_id")
  title String @db.VarChar(200)
- content LongText
+ content String @db.LongText
  status ApprovalStatus @default(DRAFT)
  submittedAt DateTime? @map("submitted_at")
  completedAt DateTime? @map("completed_at")
@@ -271,7 +271,7 @@ model ChatMessage {
  id BigInt @id @default(autoincrement())
  roomId BigInt @map("room_id")
  senderId BigInt @map("sender_id")
- content Text
+ content String @db.Text
  createdAt DateTime @default(now()) @map("created_at")
  room ChatRoom @relation(fields:[roomId], references:[id], onDelete:Cascade)
  sender User @relation(fields:[senderId], references:[id], onDelete:Restrict)
