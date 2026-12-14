@@ -24,9 +24,7 @@ async function main() {
   await provision(process.env.BOOTSTRAP_ADMIN_USERNAME, process.env.BOOTSTRAP_ADMIN_PASSWORD, process.env.BOOTSTRAP_ADMIN_NAME ?? "최고 관리자", "SUPER_ADMIN");
   await provision(process.env.BOOTSTRAP_SERVER_ADMIN_USERNAME, process.env.BOOTSTRAP_SERVER_ADMIN_PASSWORD, "서버 관리자", "SERVER_ADMIN");
   for (const name of ["일반 기안서","구매 요청서","업무 협조 요청서"]) {
-    await db.approvalTemplate.upsert({ where: { id: BigInt(0) }, create: { name }, update: {} }).catch(async () => {
-      if (!(await db.approvalTemplate.findFirst({ where: { name } }))) await db.approvalTemplate.create({ data: { name } });
-    });
+    if (!(await db.approvalTemplate.findFirst({ where: { name } }))) await db.approvalTemplate.create({ data: { name } });
   }
 }
 main().finally(async () => db.$disconnect());
