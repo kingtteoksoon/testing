@@ -493,7 +493,18 @@ export class PlatformController {
   @Put("calendar/:id") async updateEvent(@Param("id") id: string, @Body() b: any, @Req() req: Request) {
     const a = await this.actor(req); const old = await this.db.calendarEvent.findUnique({ where: { id: BigInt(id) } });
     if (!old) throw new NotFoundException(); if (old.ownerId !== a.id && !this.has(a, "SUPER_ADMIN", "COMPANY_ADMIN")) throw new ForbiddenException();
-    const row = await this.db.calendarEvent.update({ where: { id: old.id }, data: { title: b.title, description: b.description, startsAt: b.startsAt ? new Date(b.startsAt) : undefined, endsAt: b.endsAt ? new Date(b.endsAt) : undefined, location: b.location } });
+    const startsAt = b.startsAt ? new Date(b.startsAt) : old.startsAt;
+    const endsAt = b.endsAt ? new Date(b.endsAt) : old.endsAt;
+    if (endsAt <= startsAt) throw new BadRequestException("일정 종료 시간은 시작 시간보다 늦어야 합니다.");
+    const row = await this.db.calendarEvent.update({ where: { id: old.id }, data: { title: b.title, description: b.description, startsAt, endsAt, location: b.location } });
+    if (Array.isArray(b.participantIds)) {
+      await this.db.calendarParticipant.deleteMany({ where: { eventId: old.id } });
+      const ids = [...new Set(b.participantIds.map((x: string) => String(x)))];
+      for (const uid of ids) {
+        await this.db.calendarParticipant.create({ data: { eventId: old.id, userId: BigInt(uid) } });
+        await this.notify(BigInt(uid), "CALENDAR", "일정 초대가 변경되었습니다.", row.title, "calendar_event", id);
+      }
+    }
     await this.audit(req, a, "CALENDAR_UPDATE", "calendar_event", id); return row;
   }
   @Delete("calendar/:id") async deleteEvent(@Param("id") id: string, @Req() req: Request) {
