@@ -12,8 +12,9 @@ async function bootstrap() {
   const app = await NestFactory.create(AppModule, { bodyParser: true });
   app.use(helmet());
   app.setGlobalPrefix("");
+  const allowedOrigins = (process.env.WEB_ORIGIN ?? "http://localhost:3000,http://localhost").split(",").map(x => x.trim());
   app.enableCors({
-    origin: process.env.WEB_ORIGIN ?? "http://localhost:3000",
+    origin: (origin, callback) => { if (!origin || allowedOrigins.includes(origin)) callback(null, true); else callback(new Error("Origin not allowed")); },
     credentials: true,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allowedHeaders: ["Content-Type", "Authorization"],
