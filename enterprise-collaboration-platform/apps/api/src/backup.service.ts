@@ -1,7 +1,7 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { Cron } from "@nestjs/schedule";
 import { spawn } from "child_process";
-import { mkdirSync, statSync, createReadStream } from "fs";
+import { mkdirSync, statSync, createWriteStream } from "fs";
 import { join } from "path";
 import { randomBytes } from "crypto";
 import { PrismaService } from "./prisma.service";
@@ -30,10 +30,7 @@ export class BackupService {
         const child = spawn("mysqldump", ["--single-transaction","--quick","--skip-lock-tables","-h",url.hostname,"-P",url.port || "3306","-u",decodeURIComponent(url.username),database], {
           env: { ...process.env, MYSQL_PWD: decodeURIComponent(url.password) }
         });
-        const output = createReadStream("/dev/null");
-        void output;
-        const fs = require("fs") as typeof import("fs");
-        const stream = fs.createWriteStream(path, { mode: 0o600 });
+        const stream = createWriteStream(path, { mode: 0o600 });
         child.stdout.pipe(stream);
         let stderr = "";
         child.stderr.on("data", chunk => { stderr += chunk.toString(); });
