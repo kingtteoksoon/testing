@@ -81,7 +81,7 @@ export class PlatformController {
     const u = await this.db.user.create({ data: { username: String(b.username), passwordHash: this.password(String(b.password)), displayName: String(b.displayName), email: b.email || null, status: "PENDING" } });
     const role = await this.db.role.upsert({ where: { code: "MEMBER" }, create: { code: "MEMBER", name: "일반 회원" }, update: {} });
     await this.db.userRole.create({ data: { userId: u.id, roleId: role.id } });
-    await this.audit(req, null, "USER_REGISTER", "user", String(u.id), null, { username: u.username });
+    await this.db.auditLog.create({ data: { actorUserId: u.id, action: "USER_REGISTER", targetType: "user", targetId: String(u.id), ipAddress: req.ip, afterData: { username: u.username } } });
     return { id: u.id, status: u.status, message: "가입 신청이 완료되었습니다. 관리자 승인 후 이용할 수 있습니다." };
   }
   @Post("auth/login") async login(@Body() b: any, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
@@ -97,7 +97,7 @@ export class PlatformController {
   @Post("auth/logout") async logout(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const token = this.cookie(req);
     const s = token ? await this.db.session.findUnique({ where: { tokenHash: this.hash(token) } }) : null;
-    if (s) { await this.db.session.delete({ where: { id: s.id } }); await this.audit(req, null, "LOGOUT", "user", String(s.userId)); }
+    if (s) { await this.db.session.delete({ where: { id: s.id } }); await this.db.auditLog.create({ data: { actorUserId: s.userId, action: "LOGOUT", targetType: "user", targetId: String(s.userId), ipAddress: req.ip } }); }
     res.setHeader("Set-Cookie", "ecp_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0");
     return { ok: true };
   }
@@ -567,6 +567,19 @@ export class PlatformController {
     writeFileSync(join(dir, stored), file.buffer);
     const row = await this.db.storedFile.create({ data: { originalName: file.originalname, storageName: stored, mimeType: file.mimetype, size: BigInt(file.size), uploaderId: a.id, opinionId: opinion.id } });
     await this.audit(req, a, "OPINION_FILE_UPLOAD", "file", String(row.id)); return row;
+  }
+  @Get("files") async listFiles(@Req() req: Request) {
+    const a = await this.actor(req);
+    const memoVisible: any = { OR: [{ authorId: a.id }, { recipients: { some: { userId: a.id } } }, ...(a.departmentId ? [{ departmentId: a.departmentId }] : [])] };
+    return this.db.storedFile.findMany({
+      where: { OR: [
+        { memo: memoVisible },
+        { opinion: { memo: memoVisible } },
+        { chatMessage: { room: { members: { some: { userId: a.id } } } } }
+      ] },
+      include: { memo: { select: { id: true, title: true } }, opinion: { select: { id: true, memo: { select: { id: true, title: true } } } }, chatMessage: { select: { id: true, roomId: true } } },
+      orderBy: { createdAt: "desc" }, take: 500
+    });
   }
   @Get("files/:id") async downloadFile(@Param("id") id: string, @Req() req: Request, @Res() res: Response) {
     const a = await this.actor(req); const file = await this.db.storedFile.findUnique({ where: { id: BigInt(id) } });
