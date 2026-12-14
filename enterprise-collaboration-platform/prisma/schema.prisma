@@ -361,3 +361,27 @@ model CalendarReminder {
  @@unique([eventId,userId])
  @@map("calendar_reminders")
 }
+
+model BackupRecord {
+ id BigInt @id @default(autoincrement())
+ filename String @db.VarChar(255)
+ filePath String @map("file_path") @db.VarChar(500)
+ size BigInt @default(0)
+ status String @db.VarChar(30)
+ error String? @db.Text
+ createdAt DateTime @default(now()) @map("created_at")
+ @@index([createdAt,status])
+ @@map("backup_records")
+}
+model SystemErrorLog {
+ id BigInt @id @default(autoincrement())
+ method String @db.VarChar(12)
+ path String @db.VarChar(500)
+ statusCode Int
+ message String @db.Text
+ stack String? @db.LongText
+ ipAddress String? @map("ip_address") @db.VarChar(45)
+ createdAt DateTime @default(now()) @map("created_at")
+ @@index([createdAt,statusCode])
+ @@map("system_error_logs")
+}
