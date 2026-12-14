@@ -7,10 +7,11 @@ import { HealthController } from "./health.controller";
 import { ChatGateway } from "./chat.gateway";
 import { AuditInterceptor } from "./audit.interceptor";
 import { CalendarReminderService } from "./calendar-reminder.service";
+import { BackupService } from "./backup.service";
 
 @Module({
   imports: [ScheduleModule.forRoot()],
   controllers: [HealthController, PlatformController],
-  providers: [PrismaService, ChatGateway, CalendarReminderService, { provide: APP_INTERCEPTOR, useClass: AuditInterceptor }],
+  providers: [PrismaService, ChatGateway, CalendarReminderService, BackupService, { provide: APP_INTERCEPTOR, useClass: AuditInterceptor }],
 })
 export class AppModule {}
