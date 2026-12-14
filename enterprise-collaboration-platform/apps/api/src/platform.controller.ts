@@ -259,6 +259,12 @@ export class PlatformController {
     const doc = await this.db.approvalDocument.create({ data: { authorId: a.id, title: b.title, content: b.content, templateId: b.templateId ? BigInt(b.templateId) : null, lines: { create: ids.map((approverId: bigint, i: number) => ({ approverId, sequence: i + 1 })) } }, include: { lines: { include: { approver: { select: { displayName: true } } }, orderBy: { sequence: "asc" } } } });
     await this.audit(req, a, "APPROVAL_DRAFT_CREATE", "approval", String(doc.id)); return doc;
   }
+  @Get("approvals/:id/history") async approvalHistory(@Param("id") id: string, @Req() req: Request) {
+    const a = await this.actor(req);
+    const doc = await this.db.approvalDocument.findUnique({ where: { id: BigInt(id) }, include: { lines: true } });
+    if (!doc || (doc.authorId !== a.id && !doc.lines.some(x => x.approverId === a.id))) throw new ForbiddenException();
+    return this.db.approvalHistory.findMany({ where: { documentId: BigInt(id) }, orderBy: { createdAt: "asc" } });
+  }
   @Get("approvals") async approvals(@Req() req: Request) {
     const a = await this.actor(req);
     return this.db.approvalDocument.findMany({ where: { OR: [{ authorId: a.id }, { lines: { some: { approverId: a.id } } }] }, include: { author: { select: { displayName: true } }, lines: { include: { approver: { select: { displayName: true } } }, orderBy: { sequence: "asc" } } }, orderBy: { updatedAt: "desc" } });
@@ -300,6 +306,16 @@ export class PlatformController {
     await this.audit(req, a, "APPROVAL_RECALL", "approval", id); return { ok: true };
   }
   @Get("approval-templates") async templates(@Req() req: Request) { await this.actor(req); return this.db.approvalTemplate.findMany({ where: { active: true } }); }
+  @Put("approval-templates/:id") async updateTemplate(@Param("id") id: string, @Body() b: any, @Req() req: Request) {
+    const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN");
+    const row = await this.db.approvalTemplate.update({ where: { id: BigInt(id) }, data: { name: b.name, description: b.description, schema: b.schema ?? undefined, active: b.active } });
+    await this.audit(req, a, "APPROVAL_TEMPLATE_UPDATE", "approval_template", id); return row;
+  }
+  @Delete("approval-templates/:id") async deleteTemplate(@Param("id") id: string, @Req() req: Request) {
+    const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN");
+    await this.db.approvalTemplate.update({ where: { id: BigInt(id) }, data: { active: false } });
+    await this.audit(req, a, "APPROVAL_TEMPLATE_DISABLE", "approval_template", id); return { ok: true };
+  }
   @Post("approval-templates") async createTemplate(@Body() b: any, @Req() req: Request) {
     const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN");
     const row = await this.db.approvalTemplate.create({ data: { name: b.name, description: b.description, schema: b.schema ?? undefined } });
@@ -404,14 +420,26 @@ export class PlatformController {
     const a = await this.actor(req); const n = await this.db.notification.updateMany({ where: { userId: a.id, readAt: null }, data: { readAt: new Date() } });
     await this.audit(req, a, "NOTIFICATION_READ_ALL", "notification"); return { ok: true, count: n.count };
   }
+  @Get("admin/settings") async settings(@Req() req: Request) {
+    const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN");
+    return this.db.systemSetting.findMany({ orderBy: { key: "asc" } });
+  }
+  @Put("admin/settings/:key") async updateSetting(@Param("key") key: string, @Body() b: any, @Req() req: Request) {
+    const a = await this.actor(req); this.allow(a, "SUPER_ADMIN", "COMPANY_ADMIN");
+    if (key.length > 120 || b.value === undefined) throw new BadRequestException("설정 키 또는 값이 올바르지 않습니다.");
+    const row = await this.db.systemSetting.upsert({ where: { key }, create: { key, value: b.value }, update: { value: b.value } });
+    await this.audit(req, a, "SYSTEM_SETTING_UPDATE", "system_setting", key, null, b.value); return row;
+  }
   @Get("search") async search(@Req() req: Request) {
-    const a = await this.actor(req); const q = String(req.query.q ?? "").trim(); if (!q) return { memos: [], approvals: [], users: [] };
-    const [memos, approvals, users] = await Promise.all([
-      this.db.memo.findMany({ where: { deletedAt: null, AND: [{ OR: [{ title: { contains: q } }, { content: { contains: q } }] }, { OR: [{ authorId: a.id }, { recipients: { some: { userId: a.id } } }, ...(a.departmentId ? [{ departmentId: a.departmentId }] : [])] }] }, select: { id: true, title: true, createdAt: true }, take: 30 }),
-      this.db.approvalDocument.findMany({ where: { AND: [{ OR: [{ title: { contains: q } }, { content: { contains: q } }] }, { OR: [{ authorId: a.id }, { lines: { some: { approverId: a.id } } }] }] }, select: { id: true, title: true, status: true, createdAt: true }, take: 30 }),
-      this.db.user.findMany({ where: { status: "APPROVED", OR: [{ displayName: { contains: q } }, { username: { contains: q } }] }, select: { id: true, displayName: true, username: true }, take: 20 })
+    const a = await this.actor(req); const q = String(req.query.q ?? "").trim(); if (!q) return { memos: [], approvals: [], users: [], departments: [] };
+    const dateFilter: any = {}; if (req.query.from) dateFilter.gte = new Date(String(req.query.from)); if (req.query.to) dateFilter.lte = new Date(String(req.query.to));
+    const [memos, approvals, users, departments] = await Promise.all([
+      this.db.memo.findMany({ where: { deletedAt: null, AND: [{ OR: [{ title: { contains: q } }, { content: { contains: q } }, { author: { displayName: { contains: q } } }, { recipients: { some: { user: { displayName: { contains: q } } } } }] }, { OR: [{ authorId: a.id }, { recipients: { some: { userId: a.id } } }, ...(a.departmentId ? [{ departmentId: a.departmentId }] : [])] }, ...(Object.keys(dateFilter).length ? [{ createdAt: dateFilter }] : [])] }, select: { id: true, title: true, createdAt: true }, take: 30 }),
+      this.db.approvalDocument.findMany({ where: { AND: [{ OR: [{ title: { contains: q } }, { content: { contains: q } }] }, { OR: [{ authorId: a.id }, { lines: { some: { approverId: a.id } } }] }, ...(Object.keys(dateFilter).length ? [{ createdAt: dateFilter }] : [])] }, select: { id: true, title: true, status: true, createdAt: true }, take: 30 }),
+      this.db.user.findMany({ where: { status: "APPROVED", OR: [{ displayName: { contains: q } }, { username: { contains: q } }] }, select: { id: true, displayName: true, username: true }, take: 20 }),
+      this.db.department.findMany({ where: { name: { contains: q } }, select: { id: true, name: true }, take: 20 })
     ]);
-    await this.audit(req, a, "GLOBAL_SEARCH", "search", undefined, null, { query: q }); return { memos, approvals, users };
+    await this.audit(req, a, "GLOBAL_SEARCH", "search", undefined, null, { query: q }); return { memos, approvals, users, departments };
   }
 
   @Get("admin/audit-logs") async auditLogs(@Req() req: Request) {
