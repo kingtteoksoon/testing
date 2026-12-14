@@ -15,7 +15,11 @@ export class CalendarReminderService {
       include: { participants: true }
     });
     for (const event of events) {
-      const ids = [...new Set([event.ownerId, ...event.participants.map(p => p.userId)])];
+      let scopedUsers: { id: bigint }[] = [];
+      if (event.scope === "TEAM" && event.teamId) scopedUsers = await this.db.user.findMany({ where: { teamId: event.teamId, status: "APPROVED", roles: { none: { role: { code: "SERVER_ADMIN" } } } }, select: { id: true } });
+      if (event.scope === "DEPARTMENT" && event.departmentId) scopedUsers = await this.db.user.findMany({ where: { departmentId: event.departmentId, status: "APPROVED", roles: { none: { role: { code: "SERVER_ADMIN" } } } }, select: { id: true } });
+      if (event.scope === "COMPANY") scopedUsers = await this.db.user.findMany({ where: { status: "APPROVED", roles: { none: { role: { code: "SERVER_ADMIN" } } } }, select: { id: true } });
+      const ids: bigint[] = Array.from(new Set<bigint>([event.ownerId, ...event.participants.map(p => p.userId), ...scopedUsers.map(u => u.id)]));
       for (const userId of ids) {
         try {
           await this.db.calendarReminder.create({ data: { eventId: event.id, userId } });
