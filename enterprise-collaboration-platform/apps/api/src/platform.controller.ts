@@ -199,7 +199,6 @@ export class PlatformController {
     const ids = [...new Set((b.userIds ?? []).map((x: any) => BigInt(x)))];
     for (const userId of ids) {
       await this.db.memoRecipient.upsert({ where: { memoId_userId: { memoId: BigInt(id), userId } }, create: { memoId: BigInt(id), userId }, update: {} });
-      await this.db.notify?.({}); 
       await this.notify(userId, "MEMO", "전달된 메모가 있습니다.", memo.title, "memo", id);
     }
     await this.audit(req, a, "MEMO_RECIPIENT_ADD", "memo", id, null, { userIds: ids.map(String) }); return { ok: true };
