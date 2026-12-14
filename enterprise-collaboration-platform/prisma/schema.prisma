@@ -77,6 +77,7 @@ model User {
  calendarInvites CalendarParticipant[]
  calendarReminders CalendarReminder[]
  notifications Notification[]
+ uploadedFiles StoredFile[]
  auditLogs AuditLog[]
  @@map("users")
 }
@@ -200,6 +201,7 @@ model StoredFile {
  opinionId BigInt? @map("opinion_id")
  chatMessageId BigInt? @map("chat_message_id")
  createdAt DateTime @default(now()) @map("created_at")
+ uploader User @relation(fields:[uploaderId], references:[id], onDelete:Restrict)
  memo Memo? @relation(fields:[memoId], references:[id], onDelete:Cascade)
  opinion MemoOpinion? @relation(fields:[opinionId], references:[id], onDelete:Cascade)
  chatMessage ChatMessage? @relation(fields:[chatMessageId], references:[id], onDelete:Cascade)
