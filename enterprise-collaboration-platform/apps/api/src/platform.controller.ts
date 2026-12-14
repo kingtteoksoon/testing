@@ -313,6 +313,36 @@ export class PlatformController {
   @Get("chats") async chats(@Req() req: Request) {
     const a = await this.actor(req); return this.db.chatRoom.findMany({ where: { members: { some: { userId: a.id } } }, include: { members: { include: { user: { select: { id: true, displayName: true } } } }, messages: { take: 1, orderBy: { createdAt: "desc" } } }, orderBy: { createdAt: "desc" } });
   }
+  @Delete("chats/:id/members/:userId") async removeChatMember(@Param("id") id: string, @Param("userId") userId: string, @Req() req: Request) {
+    const a = await this.actor(req); const roomId = BigInt(id), uid = BigInt(userId);
+    const room = await this.db.chatRoom.findUnique({ where: { id: roomId } });
+    const member = await this.db.chatMember.findUnique({ where: { roomId_userId: { roomId, userId: a.id } } });
+    if (!room || (!member && room.createdBy !== a.id)) throw new ForbiddenException();
+    if (uid !== a.id && room.createdBy !== a.id && !this.has(a, "SUPER_ADMIN", "COMPANY_ADMIN")) throw new ForbiddenException();
+    await this.db.chatMember.deleteMany({ where: { roomId, userId: uid } });
+    await this.audit(req, a, "CHAT_MEMBER_REMOVE", "chat_room", id, null, { userId }); return { ok: true };
+  }
+  @Get("chats/:id/readers") async chatReaders(@Param("id") id: string, @Req() req: Request) {
+    const a = await this.actor(req); const roomId = BigInt(id);
+    const member = await this.db.chatMember.findUnique({ where: { roomId_userId: { roomId, userId: a.id } } });
+    if (!member) throw new ForbiddenException();
+    return this.db.chatMember.findMany({ where: { roomId }, include: { user: { select: { id: true, displayName: true } } } });
+  }
+  @Post("chats/:id/files") @UseInterceptors(FileInterceptor("file"))
+  async uploadChatFile(@Param("id") id: string, @UploadedFile() file: any, @Req() req: Request) {
+    const a = await this.actor(req); const roomId = BigInt(id);
+    const member = await this.db.chatMember.findUnique({ where: { roomId_userId: { roomId, userId: a.id } } });
+    if (!member) throw new ForbiddenException("채팅방 참여자가 아닙니다.");
+    if (!file) throw new BadRequestException("파일이 없습니다.");
+    if (file.size > 25 * 1024 * 1024) throw new BadRequestException("파일은 25MB 이하만 업로드할 수 있습니다.");
+    if ([".exe",".dll",".bat",".cmd",".ps1",".sh",".msi",".scr",".com",".vbs",".jar"].includes(extname(file.originalname).toLowerCase()) || file.buffer.subarray(0,2).toString() === "MZ" || file.buffer.subarray(0,4).toString("hex") === "7f454c46") throw new BadRequestException("실행 파일 또는 위험한 형식은 업로드할 수 없습니다.");
+    const dir = join(process.env.STORAGE_DIR ?? "storage", "chats", id); mkdirSync(dir, { recursive: true });
+    const stored = randomBytes(24).toString("hex") + "-" + basename(file.originalname).replace(/[^\\w.\\-가-힣]/g, "_");
+    writeFileSync(join(dir, stored), file.buffer);
+    const message = await this.db.chatMessage.create({ data: { roomId, senderId: a.id, content: `[파일] ${file.originalname}` } });
+    const row = await this.db.storedFile.create({ data: { originalName: file.originalname, storageName: stored, mimeType: file.mimetype, size: BigInt(file.size), uploaderId: a.id, chatMessageId: message.id } });
+    await this.audit(req, a, "CHAT_FILE_UPLOAD", "file", String(row.id)); return { ...row, messageId: message.id };
+  }
   @Get("chats/:id/messages") async chatMessages(@Param("id") id: string, @Req() req: Request) {
     const a = await this.actor(req); const member = await this.db.chatMember.findUnique({ where: { roomId_userId: { roomId: BigInt(id), userId: a.id } } });
     if (!member) throw new ForbiddenException("채팅방 참여자가 아닙니다.");
@@ -427,9 +457,11 @@ export class PlatformController {
     const a = await this.actor(req); const file = await this.db.storedFile.findUnique({ where: { id: BigInt(id) } });
     if (!file) throw new NotFoundException("파일을 찾을 수 없습니다.");
     let parentMemoId = file.memoId;
+    if (file.chatMessageId) { const msg = await this.db.chatMessage.findUnique({ where: { id: file.chatMessageId } }); if (!msg) throw new NotFoundException(); const member = await this.db.chatMember.findUnique({ where: { roomId_userId: { roomId: msg.roomId, userId: a.id } } }); if (!member) throw new ForbiddenException("채팅방 참여자가 아닙니다."); }
     if (file.opinionId) { const opinion = await this.db.memoOpinion.findUnique({ where: { id: file.opinionId } }); if (!opinion) throw new NotFoundException(); parentMemoId = opinion.memoId; }
     if (parentMemoId) await this.memoAccess(parentMemoId, a);
-    const dir = parentMemoId ? join(process.env.STORAGE_DIR ?? "storage", "memos", String(parentMemoId)) : process.env.STORAGE_DIR ?? "storage";
+    const chatMessage = file.chatMessageId ? await this.db.chatMessage.findUnique({ where: { id: file.chatMessageId } }) : null;
+    const dir = parentMemoId ? join(process.env.STORAGE_DIR ?? "storage", "memos", String(parentMemoId)) : chatMessage ? join(process.env.STORAGE_DIR ?? "storage", "chats", String(chatMessage.roomId)) : process.env.STORAGE_DIR ?? "storage";
     const path = join(dir, file.storageName); if (!existsSync(path)) throw new NotFoundException("저장 파일이 존재하지 않습니다.");
     await this.audit(req, a, "FILE_DOWNLOAD", "file", id, null, { name: file.originalName });
     return res.download(path, file.originalName);
