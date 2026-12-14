@@ -4,7 +4,7 @@ import { Server, Socket } from "socket.io";
 import { createHash } from "crypto";
 import { PrismaService } from "./prisma.service";
 
-@WebSocketGateway({ namespace: "/chat", cors: { origin: process.env.WEB_ORIGIN ?? "http://localhost:3000", credentials: true } })
+@WebSocketGateway({ namespace: "/chat", cors: { origin: (origin, callback) => { const allowed = (process.env.WEB_ORIGIN ?? "http://localhost:3000,http://localhost").split(",").map(x => x.trim()); if (!origin || allowed.includes(origin)) callback(null, true); else callback(new Error("Origin not allowed")); }, credentials: true } })
 export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
   @WebSocketServer() server: Server;
   constructor(private readonly db: PrismaService) {}
