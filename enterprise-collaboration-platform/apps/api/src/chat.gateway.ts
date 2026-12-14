@@ -28,6 +28,7 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
     if (!member) return { ok: false, message: "채팅방 참여자가 아닙니다." };
     await client.join(`room:${body.roomId}`);
     await this.db.chatMember.update({ where: { roomId_userId: { roomId, userId } }, data: { lastReadAt: new Date() } });
+    await this.db.auditLog.create({ data: { actorUserId: userId, action: "CHAT_ROOM_JOIN", targetType: "chat_room", targetId: body.roomId, ipAddress: client.handshake.address, requestData: { transport: "websocket" } } });
     return { ok: true, roomId: body.roomId };
   }
   @SubscribeMessage("message:send")
