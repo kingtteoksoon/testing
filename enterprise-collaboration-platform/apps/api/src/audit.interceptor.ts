@@ -22,6 +22,7 @@ export class AuditInterceptor implements NestInterceptor {
         ipAddress: req.ip,
         requestData: { method: req.method, path: req.path, query: req.query, body, status, error: error?.message }
       }});
+      if (status >= 400) await this.db.systemErrorLog.create({ data: { method: String(req.method ?? "UNKNOWN").slice(0,12), path: String(req.originalUrl ?? req.url ?? "").slice(0,500), statusCode: status, message: String(error?.message ?? "Request failed"), stack: error?.stack ? String(error.stack).slice(0,60000) : undefined, ipAddress: req.ip } });
     } catch (e) { console.error("audit write failed", e); }
   }
   intercept(context: ExecutionContext, next: CallHandler): Observable<any> {
