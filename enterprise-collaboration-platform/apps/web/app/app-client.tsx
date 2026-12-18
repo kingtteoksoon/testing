@@ -5,6 +5,7 @@ import { io, Socket } from "socket.io-client";
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
 const JSON_CACHE_PREFIX = "ecp:json:v1:";
 const OFFLINE_QUEUE_KEY = "ecp:json:v1:outbox";
+const OFFLINE_CONFLICT_KEY = "ecp:json:v1:conflicts";
 const OFFLINE_USER_KEY = "ecp:json:v1:last-user";
 const AUTH_PATH = (path:string) => path.startsWith("/api/auth/");
 type Row = Record<string, any>;
@@ -17,7 +18,7 @@ export default function AppClient() {
   const [data,setData]=useState<Row[]>([]), [selected,setSelected]=useState<Row|null>(null);
   const [detail,setDetail]=useState<Row|null>(null), [query,setQuery]=useState("");
   const [result,setResult]=useState<Row|null>(null), [notice,setNotice]=useState("");
-  const [storageMode,setStorageMode]=useState<"sql"|"json"|"syncing">("sql"), [queuedCount,setQueuedCount]=useState(0);
+  const [storageMode,setStorageMode]=useState<"sql"|"json"|"syncing">("sql"), [queuedCount,setQueuedCount]=useState(0), [conflictCount,setConflictCount]=useState(0);
   const [activeRoom,setActiveRoom]=useState<string>(""), [messages,setMessages]=useState<Row[]>([]), [roomReaders,setRoomReaders]=useState<Row[]>([]);
   const [socket,setSocket]=useState<Socket|null>(null), [busy,setBusy]=useState(false), [calendarMode,setCalendarMode]=useState<"month"|"week">("month"), [calendarCursor,setCalendarCursor]=useState(new Date().toISOString().slice(0,10));
   const calendarGrid = useMemo(()=>{
@@ -39,19 +40,27 @@ export default function AppClient() {
     const method=(init.method??"GET").toUpperCase();
     const isRead=method==="GET" || method==="HEAD";
     const isJsonWrite=!isRead && !(init.body instanceof FormData) && !AUTH_PATH(path);
-    const cacheKey=JSON_CACHE_PREFIX+"cache:"+path;
+    const identity=(()=>{try{return JSON.parse(localStorage.getItem(OFFLINE_USER_KEY)??"null");}catch{return null;}})();
+    const cacheKey=JSON_CACHE_PREFIX+"cache:"+(identity?.id??"anonymous")+":"+path;
     const readQueue=():Row[]=>{try{return JSON.parse(localStorage.getItem(OFFLINE_QUEUE_KEY)??"[]");}catch{return[];}};
     const saveQueue=(items:Row[])=>{localStorage.setItem(OFFLINE_QUEUE_KEY,JSON.stringify(items));setQueuedCount(items.length);};
     const request=(url:string, options:RequestInit={})=>fetch(url,{...options,credentials:"include",headers:{...(options.body instanceof FormData?{}:{"Content-Type":"application/json"}),...(options.headers??{})}});
     const syncQueue=async()=>{
       const items=readQueue();
-      if(!items.length)return;
+      if(!items.length){setStorageMode("sql");return;}
       setStorageMode("syncing");
       for(let index=0;index<items.length;index++){
         const item=items[index];
         try{
-          const response=await request(API+item.path,{method:item.method,body:item.body,headers:{"X-Offline-Operation-Id":item.id}});
-          if(!response.ok)throw new Error("sync failed");
+          const response=await request(API+item.path,{method:item.method,body:item.body});
+          if(response.status===400||response.status===404||response.status===409||response.status===422){
+            const body=await response.json().catch(()=>({}));
+            let conflicts:Row[]=[];try{conflicts=JSON.parse(localStorage.getItem(OFFLINE_CONFLICT_KEY)??"[]");}catch{}
+            conflicts.push({...item,status:response.status,error:body.message??"동기화 충돌",failedAt:new Date().toISOString()});
+            localStorage.setItem(OFFLINE_CONFLICT_KEY,JSON.stringify(conflicts));setConflictCount(conflicts.length);
+            items.shift();saveQueue(items);index--;continue;
+          }
+          if(!response.ok)throw new Error("sync paused");
           items.shift();saveQueue(items);index--;
         }catch{setStorageMode("json");return;}
       }
@@ -89,7 +98,7 @@ export default function AppClient() {
   const loadUser=useCallback(async()=>{try{const u=await api("/api/auth/me");setUser(u);localStorage.setItem(OFFLINE_USER_KEY,JSON.stringify(u));if(u.roles?.includes("SERVER_ADMIN")&&!u.roles.some((r:string)=>["SUPER_ADMIN","COMPANY_ADMIN","DEPARTMENT_HEAD","TEAM_LEADER","MEMBER"].includes(r)))setSection("서버 관리");}catch{try{const cached=localStorage.getItem(OFFLINE_USER_KEY);if(cached){setUser(JSON.parse(cached));setStorageMode("json");}else setUser(null);}catch{setUser(null);}}},[api]);
   useEffect(()=>{loadUser();},[loadUser]);
   useEffect(()=>{
-    try{const pending=JSON.parse(localStorage.getItem(OFFLINE_QUEUE_KEY)??"[]");setQueuedCount(Array.isArray(pending)?pending.length:0);}catch{setQueuedCount(0);}
+    try{const pending=JSON.parse(localStorage.getItem(OFFLINE_QUEUE_KEY)??"[]");setQueuedCount(Array.isArray(pending)?pending.length:0);const conflicts=JSON.parse(localStorage.getItem(OFFLINE_CONFLICT_KEY)??"[]");setConflictCount(Array.isArray(conflicts)?conflicts.length:0);}catch{setQueuedCount(0);setConflictCount(0);}
     const timer=window.setInterval(()=>{void api("/api/health").catch(()=>setStorageMode("json"));},10000);
     void api("/api/health").catch(()=>setStorageMode("json"));
     return ()=>window.clearInterval(timer);
@@ -153,7 +162,7 @@ export default function AppClient() {
       <nav>{nav.map(n=><button key={n} className={section===n?"navActive":""} onClick={()=>{setSection(n);setForm({});setActiveRoom("");}}><i>{({"대시보드":"▦","메모":"▤","전자결재":"✓","채팅":"◌","캘린더":"▦","조직도":"⌘","통합 검색":"⌕","알림":"♢","회원 관리":"♙","조직 관리":"▥","서버 관리":"⚙"} as any)[n]}</i>{n}</button>)}</nav>
       <div className="sideUser"><div className="avatar">{user.displayName?.slice(0,1)}</div><div><b>{user.displayName}</b><small>{roles.join(" · ")}</small></div><button onClick={logout}>↗</button></div>
     </aside>
-    <section className="mainArea"><header className="topbar"><div><span className="crumb">워크스페이스</span><b> / {section}</b></div><div className="topRight"><span className={"syncPill "+(storageMode==="sql"?"syncSql":storageMode==="syncing"?"syncing":"syncJson")}>{storageMode==="sql"?"SQL 연결":storageMode==="syncing"?"동기화 중":"JSON 오프라인"}{queuedCount>0?" · 대기 "+queuedCount:""}</span><form onSubmit={e=>{e.preventDefault();setSection("통합 검색");}}><input placeholder="전체 검색" value={query} onChange={e=>setQuery(e.target.value)}/><button>⌕</button></form><button className="iconButton" onClick={()=>setSection("알림")}>♢</button><div className="avatar smallAvatar">{user.displayName?.slice(0,1)}</div></div></header>
+    <section className="mainArea"><header className="topbar"><div><span className="crumb">워크스페이스</span><b> / {section}</b></div><div className="topRight"><span className={"syncPill "+(storageMode==="sql"?"syncSql":storageMode==="syncing"?"syncing":"syncJson")}>{storageMode==="sql"?"SQL 연결":storageMode==="syncing"?"동기화 중":"JSON 오프라인"}{queuedCount>0?" · 대기 "+queuedCount:""}{conflictCount>0?" · 충돌 "+conflictCount:""}</span><form onSubmit={e=>{e.preventDefault();setSection("통합 검색");}}><input placeholder="전체 검색" value={query} onChange={e=>setQuery(e.target.value)}/><button>⌕</button></form><button className="iconButton" onClick={()=>setSection("알림")}>♢</button><div className="avatar smallAvatar">{user.displayName?.slice(0,1)}</div></div></header>
       <div className="content">
         {section==="대시보드"&&<Dashboard api={api} setSection={setSection} flash={flash}/>}
         {section==="메모"&&<><div className="heading"><div><p className="eyebrow">WORK COMMUNICATION</p><h1>업무 메모</h1><p>업무 내용을 작성하고 필요한 구성원에게 전달합니다.</p></div></div>
