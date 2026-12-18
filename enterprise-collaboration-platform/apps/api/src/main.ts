@@ -18,7 +18,7 @@ async function bootstrap() {
     origin: (origin, callback) => { if (!origin || allowedOrigins.includes(origin)) callback(null, true); else callback(new Error("Origin not allowed")); },
     credentials: true,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "Authorization"],
+    allowedHeaders: ["Content-Type", "Authorization", "Idempotency-Key"],
   });
   app.useGlobalPipes(new ValidationPipe({ whitelist: false, transform: true }));
   app.enableShutdownHooks();
