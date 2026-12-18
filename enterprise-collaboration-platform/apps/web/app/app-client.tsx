@@ -3,6 +3,9 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { io, Socket } from "socket.io-client";
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
+const JSON_CACHE_PREFIX = "ecp:json:v1:";
+const OFFLINE_QUEUE_KEY = "ecp:json:v1:outbox";
+const AUTH_PATH = (path:string) => path.startsWith("/api/auth/");
 type Row = Record<string, any>;
 const date = (v: any) => v ? new Date(v).toLocaleString("ko-KR", { dateStyle: "short", timeStyle: "short" }) : "-";
 const errText = (e: any) => e?.message ?? "요청을 처리하지 못했습니다.";
@@ -13,6 +16,7 @@ export default function AppClient() {
   const [data,setData]=useState<Row[]>([]), [selected,setSelected]=useState<Row|null>(null);
   const [detail,setDetail]=useState<Row|null>(null), [query,setQuery]=useState("");
   const [result,setResult]=useState<Row|null>(null), [notice,setNotice]=useState("");
+  const [storageMode,setStorageMode]=useState<"sql"|"json"|"syncing">("sql"), [queuedCount,setQueuedCount]=useState(0);
   const [activeRoom,setActiveRoom]=useState<string>(""), [messages,setMessages]=useState<Row[]>([]), [roomReaders,setRoomReaders]=useState<Row[]>([]);
   const [socket,setSocket]=useState<Socket|null>(null), [busy,setBusy]=useState(false), [calendarMode,setCalendarMode]=useState<"month"|"week">("month"), [calendarCursor,setCalendarCursor]=useState(new Date().toISOString().slice(0,10));
   const calendarGrid = useMemo(()=>{
@@ -31,10 +35,54 @@ export default function AppClient() {
   const isServerOnly = canServer && !roles.some(r=>["SUPER_ADMIN","COMPANY_ADMIN","DEPARTMENT_HEAD","TEAM_LEADER","MEMBER"].includes(r));
   const setField=(k:string,v:any)=>setForm((s:Row)=>({...s,[k]:v}));
   const api=useCallback(async (path:string, init:RequestInit={})=>{
-    const res=await fetch(API+path,{...init,credentials:"include",headers:{...(init.body instanceof FormData?{}:{"Content-Type":"application/json"}),...(init.headers??{})}});
-    const body=await res.json().catch(()=>({}));
-    if(!res.ok) throw new Error(body.message ?? "서버 요청 오류");
-    return body;
+    const method=(init.method??"GET").toUpperCase();
+    const isRead=method==="GET" || method==="HEAD";
+    const isJsonWrite=!isRead && !(init.body instanceof FormData) && !AUTH_PATH(path);
+    const cacheKey=JSON_CACHE_PREFIX+"cache:"+path;
+    const readQueue=():Row[]=>{try{return JSON.parse(localStorage.getItem(OFFLINE_QUEUE_KEY)??"[]");}catch{return[];}};
+    const saveQueue=(items:Row[])=>{localStorage.setItem(OFFLINE_QUEUE_KEY,JSON.stringify(items));setQueuedCount(items.length);};
+    const request=(url:string, options:RequestInit={})=>fetch(url,{...options,credentials:"include",headers:{...(options.body instanceof FormData?{}:{"Content-Type":"application/json"}),...(options.headers??{})}});
+    const syncQueue=async()=>{
+      const items=readQueue();
+      if(!items.length)return;
+      setStorageMode("syncing");
+      for(let index=0;index<items.length;index++){
+        const item=items[index];
+        try{
+          const response=await request(API+item.path,{method:item.method,body:item.body,headers:{"X-Offline-Operation-Id":item.id}});
+          if(!response.ok)throw new Error("sync failed");
+          items.shift();saveQueue(items);index--;
+        }catch{setStorageMode("json");return;}
+      }
+      setStorageMode("sql");
+    };
+    try{
+      const res=await request(API+path,init);
+      const body=await res.json().catch(()=>({}));
+      if(!res.ok){
+        if(isJsonWrite && res.status>=500){
+          const health=await request(API+"/api/health").then(r=>r.json()).catch(()=>null);
+          if(health?.database==="disconnected")throw new TypeError("database offline");
+        }
+        throw new Error(body.message ?? "서버 요청 오류");
+      }
+      if(isRead)localStorage.setItem(cacheKey,JSON.stringify(body));
+      if(path==="/api/health" && body.database==="connected"){setStorageMode("sql");await syncQueue();}
+      return body;
+    }catch(error:any){
+      if(isRead){
+        const cached=localStorage.getItem(cacheKey);
+        if(cached!==null){setStorageMode("json");return JSON.parse(cached);}
+      }
+      if(isJsonWrite && (error instanceof TypeError || /database offline/i.test(error?.message??""))){
+        const items=readQueue();
+        const id=typeof crypto!=="undefined"&&"randomUUID" in crypto?crypto.randomUUID():String(Date.now())+"-"+Math.random().toString(36).slice(2);
+        items.push({id,path,method,body:typeof init.body==="string"?init.body:null,createdAt:new Date().toISOString()});
+        saveQueue(items);setStorageMode("json");
+        return {queued:true,offlineId:id,message:"JSON 오프라인 저장소에 보관했습니다. SQL 연결 복구 후 동기화됩니다."};
+      }
+      throw error;
+    }
   },[]);
   const flash=(s:string)=>{setNotice(s); window.setTimeout(()=>setNotice(""),3500);};
   const loadUser=useCallback(async()=>{try{const u=await api("/api/auth/me");setUser(u);if(u.roles?.includes("SERVER_ADMIN")&&!u.roles.some((r:string)=>["SUPER_ADMIN","COMPANY_ADMIN","DEPARTMENT_HEAD","TEAM_LEADER","MEMBER"].includes(r)))setSection("서버 관리");}catch{setUser(null);}},[api]);
