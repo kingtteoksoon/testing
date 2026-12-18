@@ -66,6 +66,11 @@ export class IdempotencyInterceptor implements NestInterceptor {
 
   private async fail(key: string, error: any) {
     const statusCode = Number(error?.status ?? 500);
+    if (statusCode === 401) {
+      // Expired sessions must be allowed to retry the same queued operation after login.
+      await this.db.idempotencyRecord.deleteMany({ where: { key, state: "PROCESSING" } });
+      return;
+    }
     const response = JSON.parse(JSON.stringify({ message: error?.message ?? "요청 처리에 실패했습니다." }));
     await this.db.idempotencyRecord.updateMany({
       where: { key, state: "PROCESSING" },
