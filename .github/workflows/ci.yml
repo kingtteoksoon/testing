@@ -65,3 +65,46 @@ jobs:
           BOOTSTRAP_SERVER_ADMIN_PASSWORD: ci-server-password-at-least-14
           WEB_ORIGIN: http://localhost:3000,http://localhost
           NEXT_PUBLIC_API_URL: http://localhost:4000
+      - name: Verify API starts without SQL and reconnects
+        working-directory: enterprise-collaboration-platform
+        run: |
+          docker compose up -d --no-deps api
+          response=""
+          for attempt in $(seq 1 45); do
+            response="$(curl -fsS http://127.0.0.1:4000/api/health || true)"
+            if echo "$response" | grep -q '"database":"disconnected"'; then break; fi
+            sleep 2
+          done
+          echo "$response"
+          echo "$response" | grep -q '"database":"disconnected"'
+          docker compose up -d mysql
+          response=""
+          for attempt in $(seq 1 60); do
+            response="$(curl -fsS http://127.0.0.1:4000/api/health || true)"
+            if echo "$response" | grep -q '"database":"connected"'; then break; fi
+            sleep 3
+          done
+          echo "$response"
+          echo "$response" | grep -q '"database":"connected"'
+        env:
+          MYSQL_ROOT_PASSWORD: ci-root-password
+          MYSQL_PASSWORD: ci-app-password
+          BOOTSTRAP_ADMIN_USERNAME: ci-admin
+          BOOTSTRAP_ADMIN_PASSWORD: ci-admin-password-at-least-14
+          BOOTSTRAP_SERVER_ADMIN_USERNAME: ci-server
+          BOOTSTRAP_SERVER_ADMIN_PASSWORD: ci-server-password-at-least-14
+          WEB_ORIGIN: http://localhost:3000,http://localhost
+          NEXT_PUBLIC_API_URL: http://localhost:4000
+      - name: Stop containers
+        if: always()
+        working-directory: enterprise-collaboration-platform
+        run: docker compose down -v
+        env:
+          MYSQL_ROOT_PASSWORD: ci-root-password
+          MYSQL_PASSWORD: ci-app-password
+          BOOTSTRAP_ADMIN_USERNAME: ci-admin
+          BOOTSTRAP_ADMIN_PASSWORD: ci-admin-password-at-least-14
+          BOOTSTRAP_SERVER_ADMIN_USERNAME: ci-server
+          BOOTSTRAP_SERVER_ADMIN_PASSWORD: ci-server-password-at-least-14
+          WEB_ORIGIN: http://localhost:3000,http://localhost
+          NEXT_PUBLIC_API_URL: http://localhost:4000
