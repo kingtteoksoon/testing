@@ -67,7 +67,7 @@ export default function AppClient() {
         throw new Error(body.message ?? "서버 요청 오류");
       }
       if(isRead)localStorage.setItem(cacheKey,JSON.stringify(body));
-      if(path==="/api/health" && body.database==="connected"){setStorageMode("sql");await syncQueue();}
+      if(path==="/api/health"){if(body.database==="connected"){setStorageMode("sql");await syncQueue();}else{setStorageMode("json");}}
       return body;
     }catch(error:any){
       if(isRead){
@@ -87,6 +87,12 @@ export default function AppClient() {
   const flash=(s:string)=>{setNotice(s); window.setTimeout(()=>setNotice(""),3500);};
   const loadUser=useCallback(async()=>{try{const u=await api("/api/auth/me");setUser(u);if(u.roles?.includes("SERVER_ADMIN")&&!u.roles.some((r:string)=>["SUPER_ADMIN","COMPANY_ADMIN","DEPARTMENT_HEAD","TEAM_LEADER","MEMBER"].includes(r)))setSection("서버 관리");}catch{setUser(null);}},[api]);
   useEffect(()=>{loadUser();},[loadUser]);
+  useEffect(()=>{
+    try{const pending=JSON.parse(localStorage.getItem(OFFLINE_QUEUE_KEY)??"[]");setQueuedCount(Array.isArray(pending)?pending.length:0);}catch{setQueuedCount(0);}
+    const timer=window.setInterval(()=>{void api("/api/health").catch(()=>setStorageMode("json"));},10000);
+    void api("/api/health").catch(()=>setStorageMode("json"));
+    return ()=>window.clearInterval(timer);
+  },[api]);
   const load=useCallback(async()=>{
     setBusy(true); setSelected(null); setDetail(null); setResult(null);
     try {
