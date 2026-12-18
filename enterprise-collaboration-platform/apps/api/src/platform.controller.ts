@@ -83,7 +83,7 @@ export class PlatformController {
     return memo;
   }
 
-  @Get("health") health() { return { status: "ok", service: "ecp-api", time: new Date().toISOString() }; }
+  @Get("health") async health() { const database = await this.db.databaseAvailable(); return { status: "ok", service: "ecp-api", database: database ? "connected" : "disconnected", offlineMode: !database, time: new Date().toISOString() }; }
 
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @Post("auth/register") async register(@Body() b: any, @Req() req: Request) {
