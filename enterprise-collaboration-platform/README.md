@@ -109,7 +109,7 @@ GitHub Actions에서 다음을 자동 검사합니다.
 
 ## SQL 연결 장애 시 JSON 오프라인 모드
 
-- API 컨테이너는 MySQL의 healthy 상태를 시작 조건으로 기다리지 않습니다. MySQL이 없어도 API가 먼저 기동하며, PrismaService가 5초 간격으로 재연결을 시도합니다.
+- API 컨테이너는 MySQL의 healthy 상태를 시작 조건으로 기다리지 않습니다. MySQL이 없어도 API가 먼저 기동하며, PrismaService가 5초 간격으로 재연결을 시도합니다. SQL 연결에 성공하면 Prisma 스키마 반영과 초기 데이터 시드를 수행한 뒤 DB를 사용 가능 상태로 표시합니다.
 - `/api/health`는 `database: connected|disconnected`와 `offlineMode`를 반환합니다.
 - 웹 클라이언트는 로그인한 사용자 ID별로 GET 응답을 브라우저 Local Storage에 JSON 캐시합니다. SQL/API를 사용할 수 없으면 이전에 조회한 캐시를 표시합니다.
 - SQL 장애 중 JSON 본문을 사용하는 POST/PUT/PATCH/DELETE 요청은 사용자별 JSON Outbox에 순서대로 보관합니다. SQL 복구 후 로그인된 동일 사용자의 요청을 순차 재전송합니다.
