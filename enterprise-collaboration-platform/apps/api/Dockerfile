@@ -19,4 +19,4 @@ COPY --from=build /app/apps/api/node_modules/@prisma ./node_modules/@prisma
 COPY --from=build /app/apps/api/dist ./dist
 COPY --from=build /app/prisma /app/prisma
 EXPOSE 4000
-CMD ["sh","-c","npx prisma db push --schema ../../prisma/schema.prisma && npx prisma db seed --schema ../../prisma/schema.prisma && node dist/main.js"]
+CMD ["node","dist/main.js"]
