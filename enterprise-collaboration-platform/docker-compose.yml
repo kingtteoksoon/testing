@@ -47,9 +47,7 @@ services:
       - "127.0.0.1:4000:4000"
     volumes:
       - app_storage:/data
-    depends_on:
-      mysql:
-        condition: service_healthy
+    # API must start even when MySQL is unavailable; PrismaService retries in the background.
 
   web:
     build:
