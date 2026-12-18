@@ -13,7 +13,7 @@ async function provision(username: string | undefined, password: string | undefi
   const user = await db.user.upsert({
     where: { username },
     create: { username, displayName, passwordHash: hashPassword(password), status: "APPROVED" },
-    update: { status: "APPROVED", passwordHash: hashPassword(password), displayName }
+    update: {}
   });
   await db.userRole.upsert({ where: { userId_roleId: { userId: user.id, roleId: role.id } }, create: { userId: user.id, roleId: role.id }, update: {} });
 }
