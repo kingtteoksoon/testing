@@ -46,6 +46,11 @@ enum NotificationType {
  CALENDAR
  SYSTEM
 }
+enum IdempotencyState {
+ PROCESSING
+ COMPLETED
+ FAILED
+}
 model User {
  id BigInt @id @default(autoincrement())
  username String @unique @db.VarChar(80)
@@ -79,6 +84,7 @@ model User {
  notifications Notification[]
  uploadedFiles StoredFile[]
  auditLogs AuditLog[]
+ idempotencyRecords IdempotencyRecord[]
  @@map("users")
 }
 model Session {
@@ -392,4 +398,20 @@ model SystemErrorLog {
  createdAt DateTime @default(now()) @map("created_at")
  @@index([createdAt,statusCode])
  @@map("system_error_logs")
+}
+
+
+model IdempotencyRecord {
+ id BigInt @id @default(autoincrement())
+ key String @unique @db.VarChar(128)
+ requestHash String @map("request_hash") @db.Char(64)
+ userId BigInt? @map("user_id")
+ state IdempotencyState @default(PROCESSING)
+ statusCode Int? @map("status_code")
+ response Json?
+ createdAt DateTime @default(now()) @map("created_at")
+ updatedAt DateTime @updatedAt @map("updated_at")
+ user User? @relation(fields:[userId], references:[id], onDelete:SetNull)
+ @@index([userId,createdAt])
+ @@map("idempotency_records")
 }
