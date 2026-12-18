@@ -8,6 +8,7 @@ const OFFLINE_QUEUE_KEY = "ecp:json:v1:outbox";
 const OFFLINE_CONFLICT_KEY = "ecp:json:v1:conflicts";
 const OFFLINE_USER_KEY = "ecp:json:v1:last-user";
 const AUTH_PATH = (path:string) => path.startsWith("/api/auth/");
+let offlineSyncInProgress = false;
 type Row = Record<string, any>;
 const date = (v: any) => v ? new Date(v).toLocaleString("ko-KR", { dateStyle: "short", timeStyle: "short" }) : "-";
 const errText = (e: any) => e?.message ?? "요청을 처리하지 못했습니다.";
@@ -48,6 +49,9 @@ export default function AppClient() {
     const saveQueue=(items:Row[])=>{localStorage.setItem(queueKey,JSON.stringify(items));setQueuedCount(items.length);};
     const request=(url:string, options:RequestInit={})=>fetch(url,{...options,credentials:"include",headers:{...(options.body instanceof FormData?{}:{"Content-Type":"application/json"}),...(options.headers??{})}});
     const syncQueue=async()=>{
+      if(offlineSyncInProgress)return;
+      offlineSyncInProgress=true;
+      try{
       const items=readQueue();
       if(!identity?.id){setStorageMode("sql");return;}
       if(!items.length){setStorageMode("sql");return;}
@@ -68,6 +72,7 @@ export default function AppClient() {
         }catch{setStorageMode("json");return;}
       }
       setStorageMode("sql");
+      } finally { offlineSyncInProgress=false; }
     };
     try{
       const res=await request(API+path,init);
