@@ -128,7 +128,7 @@ export default function AppClient() {
   };
   const logout=async()=>{await api("/api/auth/logout",{method:"POST"});localStorage.removeItem(OFFLINE_USER_KEY);setUser(null);setSection("대시보드");};
   const action=async(path:string,method="POST",body?:any)=>{
-    try{await api(path,{method,body:body===undefined?undefined:JSON.stringify(body)});flash("처리되었습니다.");await load();return true;}
+    try{const response=await api(path,{method,body:body===undefined?undefined:JSON.stringify(body)});if(response?.queued){flash("JSON 오프라인 저장소에 보관했습니다. SQL 복구 후 동기화됩니다.");return true;}flash("처리되었습니다.");await load();return true;}
     catch(e){flash(errText(e));return false;}
   };
   const openMemo=async(id:string)=>{try{setDetail(await api("/api/memos/"+id));}catch(e){flash(errText(e));}};
