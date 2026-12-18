@@ -59,7 +59,7 @@ export default function AppClient() {
       for(let index=0;index<items.length;index++){
         const item=items[index];
         try{
-          const response=await request(API+item.path,{method:item.method,body:item.body});
+          const response=await request(API+item.path,{method:item.method,body:item.body,headers:{"Idempotency-Key":item.id}});
           if(response.status===400||response.status===404||response.status===409||response.status===422){
             const body=await response.json().catch(()=>({}));
             let conflicts:Row[]=[];try{conflicts=JSON.parse(localStorage.getItem(conflictKey)??"[]");}catch{}
