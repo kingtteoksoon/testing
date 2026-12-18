@@ -34,7 +34,7 @@ export class IdempotencyInterceptor implements NestInterceptor {
       if (existing.requestHash !== requestHash) throw new ConflictException("동일한 작업 키에 다른 요청이 전달되었습니다.");
       if (existing.state === "COMPLETED") return { record: existing, replay: true };
       if (existing.state === "FAILED") {
-        throw new HttpException(existing.response ?? { message: "이전 동기화 요청이 실패했습니다." }, existing.statusCode ?? 500);
+        throw new HttpException((existing.response ?? { message: "이전 동기화 요청이 실패했습니다." }) as any, existing.statusCode ?? 500);
       }
       throw new ServiceUnavailableException("동일한 동기화 작업이 처리 중입니다. 잠시 후 다시 시도하십시오.");
     }
@@ -50,7 +50,7 @@ export class IdempotencyInterceptor implements NestInterceptor {
       if (!raced || raced.requestHash !== requestHash) throw new ConflictException("동기화 작업 키가 충돌했습니다.");
       if (raced.state === "COMPLETED") return { record: raced, replay: true };
       if (raced.state === "FAILED") {
-        throw new HttpException(raced.response ?? { message: "이전 동기화 요청이 실패했습니다." }, raced.statusCode ?? 500);
+        throw new HttpException((raced.response ?? { message: "이전 동기화 요청이 실패했습니다." }) as any, raced.statusCode ?? 500);
       }
       throw new ServiceUnavailableException("동일한 동기화 작업이 처리 중입니다. 잠시 후 다시 시도하십시오.");
     }
