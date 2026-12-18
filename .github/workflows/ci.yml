@@ -68,6 +68,7 @@ jobs:
       - name: Verify API starts without SQL and reconnects
         working-directory: enterprise-collaboration-platform
         run: |
+          trap 'docker compose logs api mysql || true' EXIT
           docker compose up -d --no-deps api
           response=""
           for attempt in $(seq 1 45); do
