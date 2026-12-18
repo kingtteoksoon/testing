@@ -5,6 +5,7 @@ import { io, Socket } from "socket.io-client";
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
 const JSON_CACHE_PREFIX = "ecp:json:v1:";
 const OFFLINE_QUEUE_KEY = "ecp:json:v1:outbox";
+const OFFLINE_USER_KEY = "ecp:json:v1:last-user";
 const AUTH_PATH = (path:string) => path.startsWith("/api/auth/");
 type Row = Record<string, any>;
 const date = (v: any) => v ? new Date(v).toLocaleString("ko-KR", { dateStyle: "short", timeStyle: "short" }) : "-";
@@ -85,7 +86,7 @@ export default function AppClient() {
     }
   },[]);
   const flash=(s:string)=>{setNotice(s); window.setTimeout(()=>setNotice(""),3500);};
-  const loadUser=useCallback(async()=>{try{const u=await api("/api/auth/me");setUser(u);if(u.roles?.includes("SERVER_ADMIN")&&!u.roles.some((r:string)=>["SUPER_ADMIN","COMPANY_ADMIN","DEPARTMENT_HEAD","TEAM_LEADER","MEMBER"].includes(r)))setSection("서버 관리");}catch{setUser(null);}},[api]);
+  const loadUser=useCallback(async()=>{try{const u=await api("/api/auth/me");setUser(u);localStorage.setItem(OFFLINE_USER_KEY,JSON.stringify(u));if(u.roles?.includes("SERVER_ADMIN")&&!u.roles.some((r:string)=>["SUPER_ADMIN","COMPANY_ADMIN","DEPARTMENT_HEAD","TEAM_LEADER","MEMBER"].includes(r)))setSection("서버 관리");}catch{try{const cached=localStorage.getItem(OFFLINE_USER_KEY);if(cached){setUser(JSON.parse(cached));setStorageMode("json");}else setUser(null);}catch{setUser(null);}}},[api]);
   useEffect(()=>{loadUser();},[loadUser]);
   useEffect(()=>{
     try{const pending=JSON.parse(localStorage.getItem(OFFLINE_QUEUE_KEY)??"[]");setQueuedCount(Array.isArray(pending)?pending.length:0);}catch{setQueuedCount(0);}
@@ -125,7 +126,7 @@ export default function AppClient() {
       }
     }catch(e){flash(errText(e));}finally{setBusy(false);}
   };
-  const logout=async()=>{await api("/api/auth/logout",{method:"POST"});setUser(null);setSection("대시보드");};
+  const logout=async()=>{await api("/api/auth/logout",{method:"POST"});localStorage.removeItem(OFFLINE_USER_KEY);setUser(null);setSection("대시보드");};
   const action=async(path:string,method="POST",body?:any)=>{
     try{await api(path,{method,body:body===undefined?undefined:JSON.stringify(body)});flash("처리되었습니다.");await load();return true;}
     catch(e){flash(errText(e));return false;}
@@ -152,7 +153,7 @@ export default function AppClient() {
       <nav>{nav.map(n=><button key={n} className={section===n?"navActive":""} onClick={()=>{setSection(n);setForm({});setActiveRoom("");}}><i>{({"대시보드":"▦","메모":"▤","전자결재":"✓","채팅":"◌","캘린더":"▦","조직도":"⌘","통합 검색":"⌕","알림":"♢","회원 관리":"♙","조직 관리":"▥","서버 관리":"⚙"} as any)[n]}</i>{n}</button>)}</nav>
       <div className="sideUser"><div className="avatar">{user.displayName?.slice(0,1)}</div><div><b>{user.displayName}</b><small>{roles.join(" · ")}</small></div><button onClick={logout}>↗</button></div>
     </aside>
-    <section className="mainArea"><header className="topbar"><div><span className="crumb">워크스페이스</span><b> / {section}</b></div><div className="topRight"><form onSubmit={e=>{e.preventDefault();setSection("통합 검색");}}><input placeholder="전체 검색" value={query} onChange={e=>setQuery(e.target.value)}/><button>⌕</button></form><button className="iconButton" onClick={()=>setSection("알림")}>♢</button><div className="avatar smallAvatar">{user.displayName?.slice(0,1)}</div></div></header>
+    <section className="mainArea"><header className="topbar"><div><span className="crumb">워크스페이스</span><b> / {section}</b></div><div className="topRight"><span className={"syncPill "+(storageMode==="sql"?"syncSql":storageMode==="syncing"?"syncing":"syncJson")}>{storageMode==="sql"?"SQL 연결":storageMode==="syncing"?"동기화 중":"JSON 오프라인"}{queuedCount>0?" · 대기 "+queuedCount:""}</span><form onSubmit={e=>{e.preventDefault();setSection("통합 검색");}}><input placeholder="전체 검색" value={query} onChange={e=>setQuery(e.target.value)}/><button>⌕</button></form><button className="iconButton" onClick={()=>setSection("알림")}>♢</button><div className="avatar smallAvatar">{user.displayName?.slice(0,1)}</div></div></header>
       <div className="content">
         {section==="대시보드"&&<Dashboard api={api} setSection={setSection} flash={flash}/>}
         {section==="메모"&&<><div className="heading"><div><p className="eyebrow">WORK COMMUNICATION</p><h1>업무 메모</h1><p>업무 내용을 작성하고 필요한 구성원에게 전달합니다.</p></div></div>
