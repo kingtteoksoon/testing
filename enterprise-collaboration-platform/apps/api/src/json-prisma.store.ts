@@ -141,14 +141,14 @@ export class JsonPrismaStore {
     const n=BigInt(s.sequences[m]??"0")+1n;s.sequences[m]=n.toString();
     return m==="role"?Number(n):n;
   }
-  private keyMatches(m:string,row:Row,where:Row) {
+  private keyMatches(m:string,row:Row,where:Row,state:State=this.state) {
     if(!where)return false;
     const unique=scalarIds[m]??"id";
     if(where[unique]!==undefined && this.eq(row[unique],where[unique]))return true;
     for(const [k,v] of Object.entries(where)) if(k.includes("_")&&v&&typeof v==="object"&&!Array.isArray(v)){
       const fields=k.split("_"); if(fields.every(f=>v[f]!==undefined&&this.eq(row[f],v[f])))return true;
     }
-    return this.matches(m,row,where,this.state);
+    return this.matches(m,row,where,state);
   }
   private eq(a:any,b:any){if(a instanceof Date||b instanceof Date)return new Date(a).getTime()===new Date(b).getTime();if(typeof a==="bigint"||typeof b==="bigint"){try{return BigInt(a)===BigInt(b)}catch{return false}}return a===b;}
   private scalar(actual:any,condition:any):boolean {
@@ -255,7 +255,7 @@ export class JsonPrismaStore {
       }
       if(nested.connect){
         const items=Array.isArray(nested.connect)?nested.connect:[nested.connect];
-        for(const item of items){const target=this.table(s,rel.model).find(x=>this.keyMatches(rel.model,x,item));if(!target)throw new Error("Related record not found: "+rel.model);row[rel.local]=target[rel.foreign];}
+        for(const item of items){const target=this.table(s,rel.model).find(x=>this.keyMatches(rel.model,x,item,s));if(!target)throw new Error("Related record not found: "+rel.model);row[rel.local]=target[rel.foreign];}
       }
     }
     const uniqueFields:Record<string,string[]>={user:["username","email"],role:["code"],session:["tokenHash"],storedFile:["storageName"],idempotencyRecord:["key"],passwordResetToken:["tokenHash"]};
@@ -346,7 +346,7 @@ export class JsonPrismaStore {
         return {count};
       }
       if(method==="upsert"){
-        const old=table.find(r=>this.keyMatches(m,r,where));
+        const old=table.find(r=>this.keyMatches(m,r,where,s));
         if(old){this.applyData(old,args.update??{});return this.project(s,m,old,args);}
         const row=await this.createRow(s,m,args.create??{});return this.project(s,m,row,args);
       }
