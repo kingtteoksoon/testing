@@ -1,0 +1,32 @@
+{
+  "name": "nexora",
+  "version": "2.2.0",
+  "private": true,
+  "description": "NEXORA Enterprise Collaboration Platform",
+  "engines": {
+    "node": ">=22 <23",
+    "npm": ">=10"
+  },
+  "workspaces": [
+    "apps/api",
+    "apps/web"
+  ],
+  "scripts": {
+    "dev": "concurrently -k -n API,WEB -c blue,green \"npm:dev:api\" \"npm:dev:web\"",
+    "dev:api": "npm run start:dev --workspace ecp-api",
+    "dev:web": "npm run dev --workspace ecp-web",
+    "build": "npm run build:api && npm run build:web",
+    "build:api": "npm run build --workspace ecp-api",
+    "build:web": "npm run build --workspace ecp-web",
+    "start:api": "npm run start --workspace ecp-api",
+    "start:web": "npm run start --workspace ecp-web",
+    "db:generate": "npm run prisma:generate --workspace ecp-api",
+    "db:push": "npm run db:push --workspace ecp-api",
+    "db:migrate": "npm run prisma:migrate --workspace ecp-api",
+    "db:deploy": "npm run prisma:deploy --workspace ecp-api",
+    "db:seed": "npm run prisma:seed --workspace ecp-api"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1"
+  }
+}
