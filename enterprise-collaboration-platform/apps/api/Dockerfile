@@ -14,6 +14,7 @@ WORKDIR /app/apps/api
 ENV NODE_ENV=production
 COPY apps/api/package.json ./
 RUN npm install --omit=dev
+RUN ln -s /app/apps/api/node_modules /app/node_modules
 COPY --from=build /app/apps/api/node_modules/.prisma ./node_modules/.prisma
 COPY --from=build /app/apps/api/node_modules/@prisma ./node_modules/@prisma
 COPY --from=build /app/apps/api/dist ./dist
