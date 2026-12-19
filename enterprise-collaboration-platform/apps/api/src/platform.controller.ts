@@ -28,6 +28,8 @@ export class PlatformController {
       for (const [key, item] of Object.entries(value)) if (!blocked.has(key.toLowerCase())) safe[key] = this.sanitizeAudit(item);
       return safe;
     }
+    if (typeof value === "bigint") return value.toString();
+    if (value instanceof Date) return value.toISOString();
     if (typeof value === "string") return value.slice(0, 500);
     return value;
   }
