@@ -4,23 +4,22 @@
 
 NEXORA는 기업과 팀의 게시물, 메모, 전자결재, 채팅, 일정, 파일 및 조직 업무를 통합하는 협업 플랫폼입니다.
 
-## Docker 없이 실행 (Node.js + MySQL)
+## Docker 없이 실행 (Node.js, MySQL 선택)
 
-Docker는 필수가 아닙니다. Node.js 22.x와 별도 MySQL 8.4 서버를 준비한 뒤 이 디렉터리에서 실행합니다.
+Docker는 필수가 아닙니다. Node.js 22.x만으로 실행할 수 있으며, MySQL 8.4가 연결되면 SQL 모드로 자동 전환·이전합니다. MySQL이 없거나 연결되지 않으면 암호화 JSON DB로 전체 API를 실행합니다.
 
-1. MySQL에 애플리케이션 데이터베이스와 최소 권한 계정을 생성합니다.
-2. 환경 파일을 복사하고 `.env`의 DB 연결 문자열 및 초기 관리자 비밀번호를 수정합니다.
+1. MySQL을 사용할 경우 애플리케이션 데이터베이스와 최소 권한 계정을 생성합니다. JSON 모드만 사용할 경우 이 단계는 생략합니다.
+2. 환경 파일을 복사하고 `.env`의 저장소 모드 및 초기 관리자 비밀번호를 설정합니다. 기본 `DATA_STORE=auto`입니다.
 
 ```bash
 cp .env.example .env
 ```
 
-3. 의존성을 설치하고 Prisma Client를 생성합니다.
+3. 의존성을 설치합니다. MySQL 연결이 성공하면 API 시작 시 Prisma 스키마 확인과 JSON 데이터 이전이 자동 실행됩니다.
 
 ```bash
 npm install
 npm run db:generate
-npm run db:push
 ```
 
 4. API와 웹을 실행합니다.
@@ -97,7 +96,7 @@ docker compose up --build -d
 
 5. 웹은 `http://localhost:3000`, Nginx 진입점은 `http://localhost`, API 상태 확인은 `http://localhost:4000/api/health`에서 확인합니다. 운영 배포에서는 방화벽에서 Nginx 진입 포트만 외부에 공개하는 구성을 권장합니다.
 
-첫 실행 시 API 컨테이너가 Prisma 스키마를 데이터베이스에 반영하고 기본 양식 및 환경변수로 지정한 최고 관리자·서버 관리자 계정을 생성합니다. 초기 관리자 계정은 `.env`에서 직접 설정해야 하며 기본 비밀번호는 제공하지 않습니다.
+첫 실행 시 API가 저장소를 선택하고 기본 양식 및 환경변수로 지정한 최고 관리자·서버 관리자 계정을 생성합니다. 기본 `auto` 모드에서는 MySQL 연결 성공 시 JSON→SQL 이전을 검증한 후 JSON 원본을 삭제합니다. 초기 관리자 계정은 `.env`에서 직접 설정해야 하며 기본 비밀번호는 제공하지 않습니다.
 
 ## 개발 실행
 
