@@ -62,6 +62,7 @@ assert(lockedCorrect.response.status === 423, "Correct password bypassed account
 const smsPhone = "+8210" + randomUUID().replaceAll("-", "").slice(0, 8);
 const recoveryUser = await registerAndApprove(admin.cookie, "NEXORA OTP Recovery Test", smsPhone);
 let deliveredCode = "";
+let recoveryCookie = "";
 const smsServer = createServer((req, res) => {
   let raw = "";
   req.on("data", chunk => { raw += chunk; });
@@ -93,7 +94,8 @@ try {
   const reset = await request("/api/auth/recovery/reset", { method: "POST", body: { resetToken: verified.payload.resetToken, password: newPassword } });
   assert(reset.response.ok, "Password reset failed: " + JSON.stringify(reset.payload));
   const unlockedLogin = await login(recoveryUser.username, newPassword, "203.0.113.22");
-  assert(unlockedLogin.response.ok, "Password reset did not unlock the account.");
+  assert(unlockedLogin.response.ok && unlockedLogin.cookie, "Password reset did not unlock the account.");
+  recoveryCookie = unlockedLogin.cookie;
   const reusedOtp = await request("/api/auth/recovery/verify", { method: "POST", body: { challengeId: challenge.payload.challengeId, code: deliveredCode } });
   assert(reusedOtp.response.status === 400, "OTP challenge was reusable.");
   const reusedToken = await request("/api/auth/recovery/reset", { method: "POST", body: { resetToken: verified.payload.resetToken, password: "Another-Nexora-Password-2026!" } });
@@ -129,7 +131,7 @@ try {
   assert(approval.response.ok && approval.payload.lines?.length === 1, "Approval creation failed: " + JSON.stringify(approval.payload));
   const submitted = await request("/api/approvals/" + approval.payload.id + "/submit", { method: "POST", cookie: admin.cookie });
   assert(submitted.response.ok, "Approval submit failed: " + JSON.stringify(submitted.payload));
-  const acted = await request("/api/approvals/" + approval.payload.id + "/act", { method: "POST", cookie: unlockedLogin.cookie, body: { action: "APPROVE" } });
+  const acted = await request("/api/approvals/" + approval.payload.id + "/act", { method: "POST", cookie: recoveryCookie, body: { action: "APPROVE" } });
   assert(acted.response.ok, "Approval action failed: " + JSON.stringify(acted.payload));
   const history = await request("/api/approvals/" + approval.payload.id + "/history", { cookie: unlockedLogin.cookie });
   assert(history.response.ok && history.payload.some(x => x.action === "APPROVE"), "Approval history was not persisted.");
