@@ -190,8 +190,8 @@ if (process.env.EXPECTED_STORAGE_MODE === "json" && process.env.BOOTSTRAP_SERVER
   assert(download.ok && Number(download.headers.get("content-length") ?? "0") > 0, "JSON backup archive could not be downloaded.");
   const restored = await request("/api/admin/backups/" + backup.payload.id + "/restore", { method: "POST", cookie: serverAdmin.cookie, body: { confirm: "RESTORE_DATABASE" } });
   assert(restored.response.ok && restored.payload.restored === true, "JSON backup restore failed: " + JSON.stringify(restored.payload));
-  const afterRestore = await request("/api/memos?box=all", { cookie: serverAdmin.cookie });
-  assert(afterRestore.response.ok && afterRestore.payload.some(x => x.title === (process.env.MIGRATION_SENTINEL_TITLE ?? process.env.EXPECT_MIGRATION_SENTINEL_TITLE)), "JSON backup restore did not preserve the migration sentinel.");
+  const afterRestore = await request("/api/memos?box=all", { cookie: admin.cookie });
+  assert(afterRestore.response.ok && afterRestore.payload.some(x => x.title === (process.env.MIGRATION_SENTINEL_TITLE ?? process.env.EXPECT_MIGRATION_SENTINEL_TITLE)), "JSON backup restore did not preserve the migration sentinel: " + JSON.stringify(afterRestore.payload));
 }
 if (process.env.EXPECTED_STORAGE_MODE === "mysql" && process.env.BOOTSTRAP_SERVER_ADMIN_USERNAME && process.env.BOOTSTRAP_SERVER_ADMIN_PASSWORD) {
   const serverAdmin = await login(process.env.BOOTSTRAP_SERVER_ADMIN_USERNAME, process.env.BOOTSTRAP_SERVER_ADMIN_PASSWORD, "192.0.2.12");
