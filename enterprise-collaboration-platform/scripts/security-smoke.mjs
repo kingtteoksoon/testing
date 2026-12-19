@@ -36,13 +36,17 @@ const admin = await login(adminUsername, adminPassword, "192.0.2.10");
 assert(admin.response.ok && admin.cookie, "Bootstrap administrator login failed: " + JSON.stringify(admin.payload));
 const healthAtStart = await request("/api/health");
 if (process.env.EXPECTED_STORAGE_MODE) assert(healthAtStart.payload.database === process.env.EXPECTED_STORAGE_MODE, "Unexpected storage mode: " + JSON.stringify(healthAtStart.payload));
+let migrationSentinelId = null;
 if (process.env.MIGRATION_SENTINEL_TITLE) {
   const sentinel = await request("/api/memos", { method: "POST", cookie: admin.cookie, body: { title: process.env.MIGRATION_SENTINEL_TITLE, content: "JSON to SQL migration sentinel", recipientIds: [] } });
   assert(sentinel.response.ok, "Could not create JSON migration sentinel: " + JSON.stringify(sentinel.payload));
+  migrationSentinelId = String(sentinel.payload.id);
 }
 if (process.env.EXPECT_MIGRATION_SENTINEL_TITLE) {
   const memos = await request("/api/memos?box=all", { cookie: admin.cookie });
-  assert(memos.response.ok && memos.payload.some(x => x.title === process.env.EXPECT_MIGRATION_SENTINEL_TITLE), "JSON migration sentinel was not present after SQL migration.");
+  const sentinel = memos.payload.find(x => x.title === process.env.EXPECT_MIGRATION_SENTINEL_TITLE);
+  assert(memos.response.ok && sentinel, "JSON migration sentinel was not present after SQL migration.");
+  migrationSentinelId = String(sentinel.id);
 }
 
 // Verify 5-failure lockout and that a correct password cannot bypass the lock.
@@ -97,6 +101,62 @@ try {
 } finally {
   await new Promise(resolve => smsServer.close(resolve));
 }
+
+
+  // Organization and team membership persistence.
+  const department = await request("/api/departments", { method: "POST", cookie: admin.cookie, body: { name: "NEXORA CI Department " + randomUUID().slice(0, 8) } });
+  assert(department.response.ok, "JSON department create failed: " + JSON.stringify(department.payload));
+  const team = await request("/api/teams", { method: "POST", cookie: admin.cookie, body: { name: "NEXORA CI Team", departmentId: String(department.payload.id) } });
+  assert(team.response.ok, "JSON team create failed: " + JSON.stringify(team.payload));
+  const teamMember = await request("/api/teams/" + team.payload.id + "/members", { method: "POST", cookie: admin.cookie, body: { userIds: [recoveryUser.id] } });
+  assert(teamMember.response.ok, "JSON team membership failed: " + JSON.stringify(teamMember.payload));
+  const organization = await request("/api/organization", { cookie: admin.cookie });
+  assert(organization.response.ok && organization.payload.some(x => String(x.id) === String(department.payload.id)), "Organization relations were not returned.");
+
+  // Memo forwarding, opinions, and filesystem attachments.
+  assert(migrationSentinelId, "Migration sentinel ID is unavailable for workflow tests.");
+  const forwarded = await request("/api/memos/" + migrationSentinelId + "/forward", { method: "POST", cookie: admin.cookie, body: { userId: recoveryUser.id } });
+  assert(forwarded.response.ok, "Memo forwarding failed: " + JSON.stringify(forwarded.payload));
+  const opinion = await request("/api/memos/" + migrationSentinelId + "/opinions", { method: "POST", cookie: admin.cookie, body: { content: "JSON adapter opinion test" } });
+  assert(opinion.response.ok, "Memo opinion creation failed: " + JSON.stringify(opinion.payload));
+  const memoForm = new FormData();
+  memoForm.append("file", new Blob(["NEXORA JSON memo attachment"], { type: "text/plain" }), "memo-test.txt");
+  const memoFileResponse = await fetch(base + "/api/memos/" + migrationSentinelId + "/files", { method: "POST", headers: { Cookie: admin.cookie }, body: memoForm, signal: AbortSignal.timeout(20000) });
+  assert(memoFileResponse.ok, "Memo file upload failed: " + await memoFileResponse.text());
+
+  // Approval creation, sequential action, and history.
+  const approval = await request("/api/approvals", { method: "POST", cookie: admin.cookie, body: { title: "NEXORA JSON Approval", content: "Approval adapter test", approverIds: [recoveryUser.id] } });
+  assert(approval.response.ok && approval.payload.lines?.length === 1, "Approval creation failed: " + JSON.stringify(approval.payload));
+  const submitted = await request("/api/approvals/" + approval.payload.id + "/submit", { method: "POST", cookie: admin.cookie });
+  assert(submitted.response.ok, "Approval submit failed: " + JSON.stringify(submitted.payload));
+  const acted = await request("/api/approvals/" + approval.payload.id + "/act", { method: "POST", cookie: unlockedLogin.cookie, body: { action: "APPROVE" } });
+  assert(acted.response.ok, "Approval action failed: " + JSON.stringify(acted.payload));
+  const history = await request("/api/approvals/" + approval.payload.id + "/history", { cookie: unlockedLogin.cookie });
+  assert(history.response.ok && history.payload.some(x => x.action === "APPROVE"), "Approval history was not persisted.");
+
+  // Chat, read state, chat attachments, calendar, notifications, and search.
+  const chat = await request("/api/chats", { method: "POST", cookie: admin.cookie, body: { name: "NEXORA JSON Chat", userIds: [recoveryUser.id] } });
+  assert(chat.response.ok, "Chat creation failed: " + JSON.stringify(chat.payload));
+  const message = await request("/api/chats/" + chat.payload.id + "/messages", { method: "POST", cookie: admin.cookie, body: { content: "NEXORA JSON chat message" } });
+  assert(message.response.ok, "Chat message failed: " + JSON.stringify(message.payload));
+  const chatMessages = await request("/api/chats/" + chat.payload.id + "/messages", { cookie: unlockedLogin.cookie });
+  assert(chatMessages.response.ok && chatMessages.payload.some(x => x.content === "NEXORA JSON chat message"), "Chat messages or read state failed.");
+  const chatForm = new FormData();
+  chatForm.append("file", new Blob(["NEXORA JSON chat attachment"], { type: "text/plain" }), "chat-test.txt");
+  const chatFileResponse = await fetch(base + "/api/chats/" + chat.payload.id + "/files", { method: "POST", headers: { Cookie: admin.cookie }, body: chatForm, signal: AbortSignal.timeout(20000) });
+  assert(chatFileResponse.ok, "Chat file upload failed: " + await chatFileResponse.text());
+  const startsAt = new Date(Date.now() + 60 * 60 * 1000);
+  const endsAt = new Date(Date.now() + 2 * 60 * 60 * 1000);
+  const event = await request("/api/calendar", { method: "POST", cookie: admin.cookie, body: { title: "NEXORA JSON Calendar", startsAt: startsAt.toISOString(), endsAt: endsAt.toISOString(), participantIds: [recoveryUser.id] } });
+  assert(event.response.ok, "Calendar event creation failed: " + JSON.stringify(event.payload));
+  const calendar = await request("/api/calendar", { cookie: unlockedLogin.cookie });
+  assert(calendar.response.ok && calendar.payload.some(x => String(x.id) === String(event.payload.id)), "Calendar participant relation was not persisted.");
+  const notifications = await request("/api/notifications", { cookie: unlockedLogin.cookie });
+  assert(notifications.response.ok && notifications.payload.length > 0, "Notifications were not persisted.");
+  const readAll = await request("/api/notifications/read-all", { method: "PUT", cookie: unlockedLogin.cookie });
+  assert(readAll.response.ok, "Notification read state failed.");
+  const search = await request("/api/search?q=NEXORA", { cookie: admin.cookie });
+  assert(search.response.ok && search.payload.memos.length > 0 && search.payload.approvals.length > 0, "Global search failed.");
 
 // Verify authored records survive withdrawal and author display names cannot be changed afterward.
 const author = await registerAndApprove(admin.cookie, "NEXORA Author Snapshot");
