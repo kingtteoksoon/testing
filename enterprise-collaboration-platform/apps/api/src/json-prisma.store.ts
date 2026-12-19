@@ -231,15 +231,21 @@ export class JsonPrismaStore {
     if("updatedAt" in row)row.updatedAt=new Date();
   }
   private async createRow(s:State,m:string,data:Row):Promise<Row> {
-    const defaults:Record<string,Row>={user:{status:"PENDING",failedLoginAttempts:0,email:null,phone:null,lockedAt:null,withdrawnAt:null,withdrawnAnonymizedAt:null,departmentId:null,teamId:null},session:{idleExpiresAt:null},memo:{departmentId:null,deletedAt:null},approvalTemplate:{description:null,active:true,schema:null},approvalDocument:{templateId:null,status:"DRAFT",submittedAt:null,completedAt:null},chatRoom:{name:null,isGroup:true},calendarEvent:{description:null,departmentId:null,teamId:null,location:null},notification:{body:null,targetType:null,targetId:null,readAt:null},auditLog:{actorUserId:null,targetType:null,targetId:null,ipAddress:null,beforeData:null,afterData:null,requestData:null,retentionClass:"GENERAL"},systemErrorLog:{stack:null,ipAddress:null},idempotencyRecord:{userId:null,state:"PROCESSING",statusCode:null,response:null},storedFile:{memoId:null,opinionId:null,chatMessageId:null},memoForward:{},memoRecipient:{readAt:null},memoOpinion:{},approvalLine:{action:null,comment:null,actedAt:null},calendarReminder:{sentAt:new Date()}};
+    const defaults:Record<string,Row>={user:{status:"PENDING",failedLoginAttempts:0,email:null,phone:null,lockedAt:null,withdrawnAt:null,withdrawnAnonymizedAt:null,departmentId:null,teamId:null},session:{idleExpiresAt:null},memo:{departmentId:null,deletedAt:null},approvalTemplate:{description:null,active:true,schema:null},approvalDocument:{templateId:null,status:"DRAFT",submittedAt:null,completedAt:null},chatRoom:{name:null,isGroup:true},calendarEvent:{description:null,departmentId:null,teamId:null,location:null},notification:{body:null,targetType:null,targetId:null,readAt:null},auditLog:{actorUserId:null,targetType:null,targetId:null,ipAddress:null,beforeData:null,afterData:null,requestData:null,retentionClass:"GENERAL"},systemErrorLog:{stack:null,ipAddress:null},idempotencyRecord:{userId:null,state:"PROCESSING",statusCode:null,response:null},storedFile:{memoId:null,opinionId:null,chatMessageId:null},memoRecipient:{readAt:null},chatMember:{lastReadAt:null},approvalLine:{action:null,comment:null,actedAt:null},verificationChallenge:{attempts:0,consumedAt:null},passwordResetToken:{consumedAt:null}};
     const row:Row={...(defaults[m]??{}),...data};
     const keyFields=composite[m];
     if(keyFields){for(const k of keyFields)if(row[k]===undefined)throw new Error(m+" composite key missing "+k);}
     else if(row[scalarIds[m]??"id"]===undefined)row[scalarIds[m]??"id"]=this.id(s,m);
     const now=new Date();
     if("createdAt" in ({} as any)){}
-    if(row.createdAt===undefined&&m!=="systemSetting")row.createdAt=now;
+    const createdAtModels=["user","session","department","team","memo","memoForward","memoOpinion","storedFile","approvalTemplate","approvalDocument","approvalHistory","chatRoom","chatMessage","calendarEvent","notification","auditLog","backupRecord","systemErrorLog","idempotencyRecord","verificationChallenge","passwordResetToken"];
+    if(row.createdAt===undefined&&createdAtModels.includes(m))row.createdAt=now;
     if(row.updatedAt===undefined&&["user","memo","memoOpinion","approvalDocument","systemSetting","idempotencyRecord"].includes(m))row.updatedAt=now;
+    if(m==="teamMember"&&row.joinedAt===undefined)row.joinedAt=now;
+    if(m==="memoRecipient"&&row.deliveredAt===undefined)row.deliveredAt=now;
+    if(m==="chatMember"&&row.joinedAt===undefined)row.joinedAt=now;
+    if(m==="calendarParticipant"&&row.invitedAt===undefined)row.invitedAt=now;
+    if(m==="calendarReminder"&&row.sentAt===undefined)row.sentAt=now;
     const rels=relations[m]??{};
     for(const [name,rel] of Object.entries(rels)){
       const nested=row[name];delete row[name];if(!nested)continue;
@@ -322,6 +328,7 @@ export class JsonPrismaStore {
     const fs=await import("node:fs/promises");
     await fs.unlink(this.file).catch((e:any)=>{if(e?.code!=="ENOENT")throw e;});
     await fs.unlink(this.keyFile).catch((e:any)=>{if(e?.code!=="ENOENT")throw e;});
+    await fs.unlink(join(process.env.STORAGE_DIR??"./storage","json-fallback","state.enc")).catch((e:any)=>{if(e?.code!=="ENOENT")throw e;});
     this.state={version:1,tables:Object.fromEntries(models.map(m=>[m,[]])),sequences:{}};this.keyCache=null;this.ready=false;
   }
 }
