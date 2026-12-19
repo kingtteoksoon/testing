@@ -2,7 +2,7 @@ import { Injectable, Logger, ServiceUnavailableException } from "@nestjs/common"
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { mkdir, open, readFile, rename } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 type Row = Record<string, any>;
 type State = { version: number; tables: Record<string, Row[]>; sequences: Record<string, string> };
@@ -117,6 +117,7 @@ export class JsonPrismaStore {
     const h=await open(tmp,"wx",0o600);
     try { await h.writeFile(JSON.stringify({iv:iv.toString("hex"),tag:cipher.getAuthTag().toString("hex"),data:encrypted.toString("base64")})); await h.sync(); } finally { await h.close(); }
     await rename(tmp,this.file);
+    try { const directory=await open(dirname(this.file),"r"); try { await directory.sync(); } finally { await directory.close(); } } catch { /* Directory fsync is not supported on every filesystem. */ }
   }
   private async locked<T>(fn:()=>Promise<T>):Promise<T> {
     const previous=this.tail; let release!:()=>void; this.tail=new Promise<void>(r=>release=r); await previous;
@@ -271,6 +272,52 @@ export class JsonPrismaStore {
       return async(args:Row={})=>this.mutateOrRead(method,m,args);
     }});
   }
+  private removeWhere(s:State,model:string,predicate:(row:Row)=>boolean) {
+    const rows=this.table(s,model).filter(predicate);
+    for(const row of rows)this.deleteRow(s,model,row);
+  }
+  private deleteRow(s:State,model:string,row:Row) {
+    const id=row.id;
+    const restrict=(condition:boolean)=>{if(condition){const error:any=new Error("Foreign key constraint failed while deleting "+model);error.code="P2003";throw error;}};
+    if(model==="user") {
+      restrict(this.table(s,"memo").some(x=>this.eq(x.authorId,id))||this.table(s,"memoOpinion").some(x=>this.eq(x.authorId,id))||this.table(s,"approvalDocument").some(x=>this.eq(x.authorId,id))||this.table(s,"approvalLine").some(x=>this.eq(x.approverId,id))||this.table(s,"approvalHistory").some(x=>this.eq(x.actorId,id))||this.table(s,"memoForward").some(x=>this.eq(x.fromUserId,id)||this.eq(x.toUserId,id))||this.table(s,"chatMessage").some(x=>this.eq(x.senderId,id))||this.table(s,"calendarEvent").some(x=>this.eq(x.ownerId,id))||this.table(s,"storedFile").some(x=>this.eq(x.uploaderId,id)));
+      for(const m of ["session","userRole","teamMember","memoRecipient","chatMember","calendarParticipant","calendarReminder","notification","verificationChallenge","passwordResetToken"])this.removeWhere(s,m,x=>this.eq(x.userId,id));
+      for(const x of this.table(s,"auditLog"))if(this.eq(x.actorUserId,id))x.actorUserId=null;
+      for(const x of this.table(s,"idempotencyRecord"))if(this.eq(x.userId,id))x.userId=null;
+    }
+    if(model==="role")restrict(this.table(s,"userRole").some(x=>this.eq(x.roleId,id)));
+    if(model==="department") {
+      for(const team of [...this.table(s,"team").filter(x=>this.eq(x.departmentId,id))])this.deleteRow(s,"team",team);
+      for(const user of this.table(s,"user"))if(this.eq(user.departmentId,id))user.departmentId=null;
+    }
+    if(model==="team") {
+      this.removeWhere(s,"teamMember",x=>this.eq(x.teamId,id));
+      for(const user of this.table(s,"user"))if(this.eq(user.teamId,id))user.teamId=null;
+    }
+    if(model==="memo") {
+      this.removeWhere(s,"memoRecipient",x=>this.eq(x.memoId,id));
+      this.removeWhere(s,"memoForward",x=>this.eq(x.memoId,id));
+      for(const opinion of [...this.table(s,"memoOpinion").filter(x=>this.eq(x.memoId,id))])this.deleteRow(s,"memoOpinion",opinion);
+      this.removeWhere(s,"storedFile",x=>this.eq(x.memoId,id));
+    }
+    if(model==="memoOpinion")this.removeWhere(s,"storedFile",x=>this.eq(x.opinionId,id));
+    if(model==="approvalTemplate")for(const doc of this.table(s,"approvalDocument"))if(this.eq(doc.templateId,id))doc.templateId=null;
+    if(model==="approvalDocument") {
+      this.removeWhere(s,"approvalLine",x=>this.eq(x.documentId,id));
+      this.removeWhere(s,"approvalHistory",x=>this.eq(x.documentId,id));
+    }
+    if(model==="chatRoom") {
+      this.removeWhere(s,"chatMember",x=>this.eq(x.roomId,id));
+      for(const message of [...this.table(s,"chatMessage").filter(x=>this.eq(x.roomId,id))])this.deleteRow(s,"chatMessage",message);
+    }
+    if(model==="chatMessage")this.removeWhere(s,"storedFile",x=>this.eq(x.chatMessageId,id));
+    if(model==="calendarEvent") {
+      this.removeWhere(s,"calendarParticipant",x=>this.eq(x.eventId,id));
+      this.removeWhere(s,"calendarReminder",x=>this.eq(x.eventId,id));
+    }
+    const table=this.table(s,model),index=table.indexOf(row);
+    if(index>=0)table.splice(index,1);
+  }
   private async mutateOrRead(method:string,m:string,args:Row):Promise<any> {
     const run=async(s:State)=>{
       const table=this.table(s,m),where=args.where??{};
@@ -306,11 +353,11 @@ export class JsonPrismaStore {
       if(method==="update"||method==="delete"){
         const row=table.find(r=>this.keyMatches(m,r,where));if(!row)throw new Error(m+" record not found");
         if(method==="update"){this.applyData(row,args.data??{});return this.project(s,m,row,args);}
-        table.splice(table.indexOf(row),1);return row;
+        this.deleteRow(s,m,row);return row;
       }
       if(method==="updateMany"||method==="deleteMany"){
         const rows=table.filter(r=>this.matches(m,r,where,s));
-        for(const row of rows){if(method==="updateMany")this.applyData(row,args.data??{});else table.splice(table.indexOf(row),1);}
+        for(const row of rows){if(method==="updateMany")this.applyData(row,args.data??{});else this.deleteRow(s,m,row);}
         return {count:rows.length};
       }
       return null;

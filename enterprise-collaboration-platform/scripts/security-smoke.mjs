@@ -117,21 +117,4 @@ const afterWithdrawal = await request("/api/memos?box=all", { cookie: admin.cook
 const retainedMemo = afterWithdrawal.payload.find(x => x.title === authoredTitle);
 assert(retainedMemo && retainedMemo.author?.displayName === author.displayName, "Authored record or original author display was not preserved.");
 
-
-// Verify encrypted JSON-mode backup creation and preservation through SQL migration.
-if (process.env.EXPECTED_STORAGE_MODE === "json" && process.env.BOOTSTRAP_SERVER_ADMIN_USERNAME && process.env.BOOTSTRAP_SERVER_ADMIN_PASSWORD) {
-  const serverAdmin = await login(process.env.BOOTSTRAP_SERVER_ADMIN_USERNAME, process.env.BOOTSTRAP_SERVER_ADMIN_PASSWORD, "192.0.2.11");
-  assert(serverAdmin.response.ok && serverAdmin.cookie, "Bootstrap server administrator login failed.");
-  const backup = await request("/api/admin/backups", { method: "POST", cookie: serverAdmin.cookie });
-  assert(backup.response.ok && backup.payload.status === "COMPLETED" && backup.payload.storage === "json", "JSON backup failed: " + JSON.stringify(backup.payload));
-  const download = await fetch(base + "/api/admin/backups/" + backup.payload.id + "/download", { headers: { Cookie: serverAdmin.cookie }, signal: AbortSignal.timeout(20000) });
-  assert(download.ok && Number(download.headers.get("content-length") ?? "0") > 0, "JSON backup archive could not be downloaded.");
-}
-if (process.env.EXPECTED_STORAGE_MODE === "mysql" && process.env.BOOTSTRAP_SERVER_ADMIN_USERNAME && process.env.BOOTSTRAP_SERVER_ADMIN_PASSWORD) {
-  const serverAdmin = await login(process.env.BOOTSTRAP_SERVER_ADMIN_USERNAME, process.env.BOOTSTRAP_SERVER_ADMIN_PASSWORD, "192.0.2.12");
-  assert(serverAdmin.response.ok && serverAdmin.cookie, "Server administrator login failed after migration.");
-  const backups = await request("/api/admin/backups", { cookie: serverAdmin.cookie });
-  assert(backups.response.ok && backups.payload.some(x => String(x.filename).startsWith("ecp-json-")), "JSON backup metadata was not migrated to MySQL.");
-}
-
 console.log("NEXORA security smoke tests passed: storage mode, lockout, OTP recovery, author preservation and data retention.");

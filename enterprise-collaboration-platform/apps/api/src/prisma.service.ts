@@ -59,22 +59,6 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     return Object.fromEntries(pairs) as Record<string,number>;
   }
   private hasRows(counts:Record<string,number>) { return Object.values(counts).some(x=>x>0); }
-  private uniqueWhere(model:string,row:any):any {
-    const compound:Record<string,string[]>={userRole:["userId","roleId"],teamMember:["teamId","userId"],chatMember:["roomId","userId"],calendarParticipant:["eventId","userId"]};
-    if(model==="systemSetting")return {key:row.key};
-    if(compound[model]){const fields=compound[model];return {[fields.join("_")]:Object.fromEntries(fields.map(f=>[f,row[f]]))};}
-    return {id:row.id};
-  }
-  private comparable(value:any):any {
-    if(value instanceof Date)return value.toISOString();
-    if(typeof value==="bigint")return value.toString();
-    if(Array.isArray(value))return value.map(x=>this.comparable(x));
-    if(value&&typeof value==="object")return Object.fromEntries(Object.keys(value).sort().map(k=>[k,this.comparable(value[k])]));
-    return value;
-  }
-  private sameStoredRow(source:any,target:any):boolean {
-    return Object.entries(source).every(([key,value])=>target[key]!==undefined&&JSON.stringify(this.comparable(value))===JSON.stringify(this.comparable(target[key])));
-  }
   private validateStoredFiles(snapshot:any) {
     const storage=process.env.STORAGE_DIR??"./storage";
     const messages=new Map((snapshot.tables.chatMessage??[]).map((x:any)=>[String(x.id),x]));
@@ -93,7 +77,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     const client:any=this;
     if(marker) {
       const current=await this.sqlCounts(client);
-      if((marker.user??0)>0&&(current.user??0)===0)throw new Error("SQL primary store is unexpectedly empty; refusing to start with an empty replacement database.");
+      for(const [model,count] of Object.entries(marker))if((current[model]??0)<count)throw new Error("SQL primary verification failed for "+model+": expected at least "+count+", found "+(current[model]??0));
       await this.json.deleteDatabaseAfterMigration();
       return;
     }
@@ -102,29 +86,16 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     this.validateStoredFiles(snapshot);
     const jsonCounts=await this.json.modelCounts();
     const sqlBefore=await this.sqlCounts(client);
+    if(this.hasRows(jsonCounts)&&this.hasRows(sqlBefore))throw new Error("Both JSON and MySQL contain data. Automatic merge is blocked to prevent overwriting or duplicating records; JSON source was preserved.");
     if(this.hasRows(jsonCounts)) {
       await client.$transaction(async(tx:any)=>{
-        const expected:Record<string,number>={...sqlBefore};
-        const secondary:Record<string,string[]>={user:["username","email"],role:["code"],session:["tokenHash"],storedFile:["storageName"],idempotencyRecord:["key"],passwordResetToken:["tokenHash"]};
         for(const model of migrationOrder) {
-          const rows=snapshot.tables[model]??[];const missing:any[]=[];
-          for(const row of rows) {
-            const existing=await tx[model].findUnique({where:this.uniqueWhere(model,row)});
-            if(existing) {
-              if(!this.sameStoredRow(row,existing))throw new Error("JSON→SQL conflict for "+model+" primary key "+String(row.id??row.key??"composite")+"; JSON source was preserved.");
-              continue;
-            }
-            for(const field of secondary[model]??[])if(row[field]!==null&&row[field]!==undefined) {
-              const collision=await tx[model].findFirst({where:{[field]:row[field]}});
-              if(collision)throw new Error("JSON→SQL unique-key conflict for "+model+"."+field+"; JSON source was preserved.");
-            }
-            missing.push(row);
-          }
-          if(missing.length){await tx[model].createMany({data:missing});expected[model]=(expected[model]??0)+missing.length;}
+          const rows=snapshot.tables[model]??[];
+          if(rows.length)await tx[model].createMany({data:rows});
         }
         for(const model of migrationOrder) {
           const actual=await tx[model].count();
-          if(actual!==(expected[model]??0))throw new Error("JSON→SQL verification failed for "+model+": expected "+(expected[model]??0)+", found "+actual);
+          if(actual!==(jsonCounts[model]??0))throw new Error("JSON→SQL verification failed for "+model+": expected "+(jsonCounts[model]??0)+", found "+actual);
         }
       });
     }

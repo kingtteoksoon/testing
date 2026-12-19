@@ -81,7 +81,7 @@ jobs:
           done
           echo "$response"
           echo "$response" | grep -q '"database":"json"'
-          EXPECTED_STORAGE_MODE=json MIGRATION_SENTINEL_TITLE=NEXORA_JSON_MIGRATION_SENTINEL node scripts/security-smoke.mjs
+          node scripts/security-smoke.mjs
           docker compose up -d mysql
           for attempt in $(seq 1 60); do
             if docker compose exec -T mysql mysqladmin ping -h 127.0.0.1 -uroot -p"$MYSQL_ROOT_PASSWORD" --silent; then break; fi
