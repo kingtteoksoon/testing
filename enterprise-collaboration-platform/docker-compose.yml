@@ -45,6 +45,7 @@ services:
       BOOTSTRAP_ADMIN_NAME: ${BOOTSTRAP_ADMIN_NAME:-최고 관리자}
       BOOTSTRAP_SERVER_ADMIN_USERNAME: ${BOOTSTRAP_SERVER_ADMIN_USERNAME}
       BOOTSTRAP_SERVER_ADMIN_PASSWORD: ${BOOTSTRAP_SERVER_ADMIN_PASSWORD}
+      DATA_STORE: ${DATA_STORE:-auto}
       JSON_FALLBACK_ENCRYPTION_KEY: ${JSON_FALLBACK_ENCRYPTION_KEY:-}
       OTP_PEPPER: ${OTP_PEPPER:-}
       SMTP_HOST: ${SMTP_HOST:-}
@@ -60,7 +61,7 @@ services:
       - "127.0.0.1:4000:4000"
     volumes:
       - app_storage:/data
-    # API must start even when MySQL is unavailable; PrismaService retries in the background.
+    # API selects MySQL or the encrypted JSON database once during startup.
 
   web:
     build:

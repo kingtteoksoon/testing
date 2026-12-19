@@ -39,10 +39,10 @@ export class BackupService {
     return {id:backup.id,filename:backup.filename,restored:true,storage:"json"};
   }
   async restore(backupId: bigint) {
+    if(!this.db.isJsonMode() && !(await this.db.databaseAvailable())) throw new Error("Database restore is unavailable while MySQL is disconnected.");
     const backup = await this.db.backupRecord.findUnique({ where: { id: backupId } });
     if (!backup || backup.status !== "COMPLETED" || !existsSync(backup.filePath)) throw new Error("Completed backup file not found.");
     if(this.db.isJsonMode())return this.restoreJson(backup);
-    if (!(await this.db.databaseAvailable())) throw new Error("Database restore is unavailable while MySQL is disconnected.");
     const raw = process.env.DATABASE_URL;
     if (!raw) throw new Error("DATABASE_URL is missing.");
     const url = new URL(raw);
