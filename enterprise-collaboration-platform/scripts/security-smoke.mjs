@@ -133,7 +133,7 @@ try {
   assert(submitted.response.ok, "Approval submit failed: " + JSON.stringify(submitted.payload));
   const acted = await request("/api/approvals/" + approval.payload.id + "/act", { method: "POST", cookie: recoveryCookie, body: { action: "APPROVE" } });
   assert(acted.response.ok, "Approval action failed: " + JSON.stringify(acted.payload));
-  const history = await request("/api/approvals/" + approval.payload.id + "/history", { cookie: unlockedLogin.cookie });
+  const history = await request("/api/approvals/" + approval.payload.id + "/history", { cookie: recoveryCookie });
   assert(history.response.ok && history.payload.some(x => x.action === "APPROVE"), "Approval history was not persisted.");
 
   // Chat, read state, chat attachments, calendar, notifications, and search.
@@ -141,7 +141,7 @@ try {
   assert(chat.response.ok, "Chat creation failed: " + JSON.stringify(chat.payload));
   const message = await request("/api/chats/" + chat.payload.id + "/messages", { method: "POST", cookie: admin.cookie, body: { content: "NEXORA JSON chat message" } });
   assert(message.response.ok, "Chat message failed: " + JSON.stringify(message.payload));
-  const chatMessages = await request("/api/chats/" + chat.payload.id + "/messages", { cookie: unlockedLogin.cookie });
+  const chatMessages = await request("/api/chats/" + chat.payload.id + "/messages", { cookie: recoveryCookie });
   assert(chatMessages.response.ok && chatMessages.payload.some(x => x.content === "NEXORA JSON chat message"), "Chat messages or read state failed.");
   const chatForm = new FormData();
   chatForm.append("file", new Blob(["NEXORA JSON chat attachment"], { type: "text/plain" }), "chat-test.txt");
@@ -151,11 +151,11 @@ try {
   const endsAt = new Date(Date.now() + 2 * 60 * 60 * 1000);
   const event = await request("/api/calendar", { method: "POST", cookie: admin.cookie, body: { title: "NEXORA JSON Calendar", startsAt: startsAt.toISOString(), endsAt: endsAt.toISOString(), participantIds: [recoveryUser.id] } });
   assert(event.response.ok, "Calendar event creation failed: " + JSON.stringify(event.payload));
-  const calendar = await request("/api/calendar", { cookie: unlockedLogin.cookie });
+  const calendar = await request("/api/calendar", { cookie: recoveryCookie });
   assert(calendar.response.ok && calendar.payload.some(x => String(x.id) === String(event.payload.id)), "Calendar participant relation was not persisted.");
-  const notifications = await request("/api/notifications", { cookie: unlockedLogin.cookie });
+  const notifications = await request("/api/notifications", { cookie: recoveryCookie });
   assert(notifications.response.ok && notifications.payload.length > 0, "Notifications were not persisted.");
-  const readAll = await request("/api/notifications/read-all", { method: "PUT", cookie: unlockedLogin.cookie });
+  const readAll = await request("/api/notifications/read-all", { method: "PUT", cookie: recoveryCookie });
   assert(readAll.response.ok, "Notification read state failed.");
   const search = await request("/api/search?q=NEXORA", { cookie: admin.cookie });
   assert(search.response.ok && search.payload.memos.length > 0 && search.payload.approvals.length > 0, "Global search failed.");
