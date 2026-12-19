@@ -63,14 +63,14 @@ npm run dev:web
 - 개인·팀·부서·기업 캘린더, 참여자 초대, 일정 시작 15분 전 알림
 - 접근 권한을 적용한 메모·결재·사용자·조직 통합 검색 및 기간 필터
 - 내부 알림, 모든 API 요청 활동 로그, WebSocket 메시지 로그, 오류 로그
-- 서버 관리자 전용 운영 현황·로그·오류 조회, 수동·매일 새벽 2시 MySQL 백업 및 백업 다운로드
+- 서버 관리자 전용 운영 현황·로그·오류 조회, 저장소 모드별 수동·매일 새벽 2시 백업 및 백업 다운로드
 - Docker Compose, Nginx 역방향 프록시 설정 예시, GitHub Actions 빌드 검사
 
 ## 기술 스택
 
 - Frontend: Next.js 15, React 19, TypeScript
 - Backend: NestJS 11, Node.js 22, Socket.IO
-- Database: MySQL 8.4, Prisma 6
+- Database: MySQL 8.4(선택), 암호화 JSON DB, Prisma 6
 - Cache/infra extension: Redis 7 컨테이너 포함
 - Deployment: Docker Compose, Nginx
 
@@ -100,7 +100,7 @@ docker compose up --build -d
 
 ## 개발 실행
 
-MySQL을 별도로 실행한 다음 API와 웹을 각각 실행합니다. Redis는 현재 필수 구성요소가 아닙니다.
+MySQL 모드를 사용할 경우 MySQL을 먼저 실행합니다. JSON 모드는 MySQL 없이 API를 실행할 수 있습니다. Redis는 현재 필수 구성요소가 아닙니다.
 
 ```bash
 # 프로젝트 루트
@@ -126,8 +126,8 @@ npm run dev
 
 | 변수 | 설명 |
 |---|---|
-| `DATABASE_URL` | MySQL 연결 문자열 |
-| `MYSQL_ROOT_PASSWORD` | MySQL root 비밀번호 |
+| `DATA_STORE` | `auto`(기본값), `json`, `mysql` 저장소 선택 |\n| `DATABASE_URL` | MySQL 연결 문자열(선택) |
+| `MYSQL_ROOT_PASSWORD` | MySQL root 비밀번호(MySQL 모드에서 사용) |
 | `MYSQL_PASSWORD` | 애플리케이션 DB 계정 비밀번호 |
 | `BOOTSTRAP_ADMIN_*` | 최초 최고 관리자 계정 |
 | `BOOTSTRAP_SERVER_ADMIN_*` | 최초 서버 관리자 계정 |
