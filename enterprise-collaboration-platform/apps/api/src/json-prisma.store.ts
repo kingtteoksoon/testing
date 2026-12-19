@@ -9,7 +9,7 @@ type State = { version: number; tables: Record<string, Row[]>; sequences: Record
 type Relation = { model: string; local: string; foreign: string; many?: boolean; through?: { model: string; local: string; foreign: string }; unique?: boolean };
 const relations: Record<string, Record<string, Relation>> = {
   user: {
-    roles:{model:"userRole",local:"id",foreign:"userId",many:true,through:{model:"userRole",local:"userId",foreign:"roleId"}},
+    roles:{model:"userRole",local:"id",foreign:"userId",many:true},
     department:{model:"department",local:"departmentId",foreign:"id"},
     team:{model:"team",local:"teamId",foreign:"id"},
     teamMemberships:{model:"teamMember",local:"id",foreign:"userId",many:true},
@@ -106,7 +106,8 @@ export class JsonPrismaStore {
     return key;
   }
   private encode(state:State) {
-    return JSON.stringify(state,(k,v)=>typeof v==="bigint"?{__nexora_type:"bigint",value:v.toString()}:v instanceof Date?{__nexora_type:"date",value:v.toISOString()}:v);
+    const pack=(value:any):any=>value instanceof Date?{__nexora_type:"date",value:value.toISOString()}:typeof value==="bigint"?{__nexora_type:"bigint",value:value.toString()}:Array.isArray(value)?value.map(pack):value&&typeof value==="object"?Object.fromEntries(Object.entries(value).map(([k,v])=>[k,pack(v)])):value;
+    return JSON.stringify(pack(state));
   }
   private async persist(state:State) {
     if(!this.keyCache) throw new Error("JSON database key is not initialized");
@@ -167,11 +168,6 @@ export class JsonPrismaStore {
   private related(s:State,m:string,row:Row,name:string):Row[] {
     const rel=relations[m]?.[name];if(!rel)return [];
     const base=this.table(s,rel.model);
-    if(rel.through) {
-      const joins=this.table(s,rel.through.model).filter(x=>this.eq(x[rel.through!.local],row[rel.local]));
-      const target=relations[rel.model]?.[name];
-      return joins.map(j=>this.table(s,"role").find(r=>this.eq(r.id,j[rel.through!.foreign]))).filter(Boolean) as Row[];
-    }
     return base.filter(x=>this.eq(x[rel.foreign],row[rel.local]));
   }
   private matches(m:string,row:Row,where:Row,s:State):boolean {
@@ -180,6 +176,7 @@ export class JsonPrismaStore {
       if(k==="AND"){if(!(Array.isArray(v)?v:[v]).every(x=>this.matches(m,row,x,s)))return false;continue;}
       if(k==="OR"){if(!(Array.isArray(v)?v:[v]).some(x=>this.matches(m,row,x,s)))return false;continue;}
       if(k==="NOT"){if((Array.isArray(v)?v:[v]).some(x=>this.matches(m,row,x,s)))return false;continue;}
+      if(k.includes("_")&&v&&typeof v==="object"&&!Array.isArray(v)){const fields=k.split("_");if(fields.every(f=>v[f]!==undefined)){if(!fields.every(f=>this.eq(row[f],v[f])))return false;continue;}}
       const rel=relations[m]?.[k];
       if(rel){
         const found=this.related(s,m,row,k);
@@ -317,5 +314,11 @@ export class JsonPrismaStore {
   }
   get isReady(){return this.ready;}
   async snapshot(){return this.read(s=>structuredClone(s));}
-  async clearAfterMigration(){return this.mutate(async s=>{s.tables=Object.fromEntries(models.map(m=>[m,[]]));s.sequences={};});}
+  async modelCounts(){return this.read(s=>Object.fromEntries(models.map(m=>[m,this.table(s,m).length])));}
+  async deleteDatabaseAfterMigration(){
+    const fs=await import("node:fs/promises");
+    await fs.unlink(this.file).catch((e:any)=>{if(e?.code!=="ENOENT")throw e;});
+    await fs.unlink(this.keyFile).catch((e:any)=>{if(e?.code!=="ENOENT")throw e;});
+    this.state={version:1,tables:Object.fromEntries(models.map(m=>[m,[]])),sequences:{}};this.keyCache=null;this.ready=false;
+  }
 }
