@@ -14,8 +14,11 @@ const date = (v: any) => v ? new Date(v).toLocaleString("ko-KR", { dateStyle: "s
 const errText = (e: any) => e?.message ?? "요청을 처리하지 못했습니다.";
 
 export default function AppClient() {
-  const [user,setUser]=useState<Row|null>(null), [authMode,setAuthMode]=useState<"login"|"register">("login");
+  const [user,setUser]=useState<Row|null>(null), [authMode,setAuthMode]=useState<"login"|"register"|"recover">("login");
   const [form,setForm]=useState<Row>({}), [section,setSection]=useState("대시보드"), [memoBox,setMemoBox]=useState("all"), [approvalFilter,setApprovalFilter]=useState("ALL");
+  const [recoveryStep,setRecoveryStep]=useState<"request"|"verify"|"reset">("request");
+  const [recoveryChallengeId,setRecoveryChallengeId]=useState("");
+  const [recoveryResetToken,setRecoveryResetToken]=useState("");
   const [data,setData]=useState<Row[]>([]), [selected,setSelected]=useState<Row|null>(null);
   const [detail,setDetail]=useState<Row|null>(null), [query,setQuery]=useState("");
   const [result,setResult]=useState<Row|null>(null), [notice,setNotice]=useState("");
@@ -85,7 +88,10 @@ export default function AppClient() {
         throw new Error(body.message ?? "서버 요청 오류");
       }
       if(isRead)localStorage.setItem(cacheKey,JSON.stringify(body));
-      if(path==="/api/health"){if(body.database==="connected"){setStorageMode("sql");await syncQueue();}else{setStorageMode("json");}}
+      if(path==="/api/health"){
+        if(body.serverOutbox){setQueuedCount(body.serverOutbox.pending??0);setConflictCount(body.serverOutbox.conflicts??0);}
+        if(body.database==="connected"){setStorageMode("sql");await syncQueue();}else{setStorageMode("json");}
+      }
       return body;
     }catch(error:any){
       if(isRead){
@@ -93,10 +99,20 @@ export default function AppClient() {
         if(cached!==null){setStorageMode("json");return JSON.parse(cached);}
       }
       if(isJsonWrite && (error instanceof TypeError || /database offline/i.test(error?.message??""))){
-        const items=readQueue();
-        const id=typeof crypto!=="undefined"&&"randomUUID" in crypto?crypto.randomUUID():String(Date.now())+"-"+Math.random().toString(36).slice(2);
         if(!identity?.id)throw new Error("오프라인 저장은 로그인 사용자의 데이터에만 허용됩니다.");
-        items.push({id,userId:String(identity.id),path,method,body:typeof init.body==="string"?init.body:null,createdAt:new Date().toISOString()});
+        const id=typeof crypto!=="undefined"&&"randomUUID" in crypto?crypto.randomUUID():String(Date.now())+"-"+Math.random().toString(36).slice(2);
+        const payload=typeof init.body==="string"?JSON.parse(init.body):{};
+        try{
+          const serverResponse=await request(API+"/api/offline/outbox",{method:"POST",body:JSON.stringify({path,method,body:payload,idempotencyKey:id})});
+          const serverBody=await serverResponse.json().catch(()=>({}));
+          if(serverResponse.ok && serverBody.queued){
+            setStorageMode("json");
+            setQueuedCount(current=>current+1);
+            return serverBody;
+          }
+        }catch{/* Keep a browser-side queue if the API host itself is unreachable. */}
+        const items=readQueue();
+        items.push({id,userId:String(identity.id),path,method,body:JSON.stringify(payload),createdAt:new Date().toISOString()});
         saveQueue(items);setStorageMode("json");
         return {queued:true,offlineId:id,message:"JSON 오프라인 저장소에 보관했습니다. SQL 연결 복구 후 동기화됩니다."};
       }
@@ -119,7 +135,7 @@ export default function AppClient() {
       if(section==="메모") setData(await api(memoBox==="trash"?"/api/memos/trash":"/api/memos?box="+memoBox));
       else if(section==="전자결재"){const [docs,templates]=await Promise.all([api("/api/approvals"),api("/api/approval-templates")]);setData(docs);setResult({templates});}
       else if(map[section]) setData(await api(map[section]));
-      else if(section==="서버 관리" && canServer){const [m,l,b,e]=await Promise.all([api("/api/admin/metrics"),api("/api/admin/audit-logs"),api("/api/admin/backups"),api("/api/admin/errors")]);setResult({...m,backups:b,errors:e});setData(l);}
+      else if(section==="서버 관리" && canServer){const [m,l,b,e,j]=await Promise.all([api("/api/admin/metrics"),api("/api/admin/audit-logs"),api("/api/admin/backups"),api("/api/admin/errors"),api("/api/admin/json-outbox").catch(()=>({enabled:false,pending:[],conflicts:[]}))]);setResult({...m,backups:b,errors:e,jsonOutbox:j});setData(l);}
       else if(section==="시스템 설정" && canAdmin) setData(await api("/api/admin/settings"));
       else setData([]);
     } catch(e){flash(errText(e));} finally{setBusy(false);}
@@ -144,6 +160,37 @@ export default function AppClient() {
       }
     }catch(e){flash(errText(e));}finally{setBusy(false);}
   };
+  const requestRecovery=async(e:any)=>{
+    e.preventDefault();setBusy(true);
+    try{
+      const response=await api("/api/auth/recovery/request",{method:"POST",body:JSON.stringify({username:form.username,channel:form.recoveryChannel??"EMAIL"})});
+      if(response.challengeId){setRecoveryChallengeId(String(response.challengeId));setRecoveryStep("verify");flash(response.message);}
+      else flash(response.message??"등록된 연락처를 확인할 수 없습니다.");
+    }catch(e){flash(errText(e));}finally{setBusy(false);}
+  };
+  const verifyRecovery=async(e:any)=>{
+    e.preventDefault();setBusy(true);
+    try{
+      const response=await api("/api/auth/recovery/verify",{method:"POST",body:JSON.stringify({challengeId:recoveryChallengeId,code:form.recoveryCode})});
+      setRecoveryResetToken(response.resetToken);setRecoveryStep("reset");flash("본인인증이 완료되었습니다.");
+    }catch(e){flash(errText(e));}finally{setBusy(false);}
+  };
+  const completeRecovery=async(e:any)=>{
+    e.preventDefault();setBusy(true);
+    try{
+      await api("/api/auth/recovery/reset",{method:"POST",body:JSON.stringify({resetToken:recoveryResetToken,password:form.newPassword})});
+      setForm({});setRecoveryStep("request");setRecoveryChallengeId("");setRecoveryResetToken("");setAuthMode("login");flash("비밀번호가 변경되었습니다. 새 비밀번호로 로그인하십시오.");
+    }catch(e){flash(errText(e));}finally{setBusy(false);}
+  };
+  const withdrawAccount=async(e:any)=>{
+    e.preventDefault();
+    if(!confirm("탈퇴 후 6개월간 계정 개인정보가 보관되며, 작성한 게시물과 업무 기록은 기존 작성자 표시로 유지됩니다. 탈퇴하시겠습니까?"))return;
+    setBusy(true);
+    try{
+      await api("/api/auth/account",{method:"DELETE",body:JSON.stringify({password:form.withdrawPassword})});
+      localStorage.removeItem(OFFLINE_USER_KEY);setUser(null);setForm({});setAuthMode("login");flash("계정 탈퇴가 처리되었습니다.");
+    }catch(e){flash(errText(e));}finally{setBusy(false);}
+  };
   const logout=async()=>{await api("/api/auth/logout",{method:"POST"});localStorage.removeItem(OFFLINE_USER_KEY);setUser(null);setSection("대시보드");};
   const action=async(path:string,method="POST",body?:any)=>{
     try{const response=await api(path,{method,body:body===undefined?undefined:JSON.stringify(body)});if(response?.queued){flash("JSON 오프라인 저장소에 보관했습니다. SQL 복구 후 동기화됩니다.");return true;}flash("처리되었습니다.");await load();return true;}
@@ -156,17 +203,24 @@ export default function AppClient() {
   };
   const nav=isServerOnly?["서버 관리"]:["대시보드","메모","전자결재","채팅","캘린더","조직도","파일","통합 검색","알림","내 프로필",...(canAdmin?["회원 관리","시스템 설정"]:[]),...((canAdmin||canDept||canTeam)?["조직 관리"]:[])];
 
-  if(!user) return <main className="authShell"><section className="authCard"><div className="brandMark">EC</div><p className="eyebrow">ENTERPRISE WORKSPACE</p><h1>협업을 하나의 흐름으로</h1><p className="muted">업무 전달부터 결재, 일정, 대화까지 한곳에서 관리합니다.</p>
-    <div className="tabs"><button className={authMode==="login"?"chosen":""} onClick={()=>setAuthMode("login")}>로그인</button><button className={authMode==="register"?"chosen":""} onClick={()=>setAuthMode("register")}>회원가입</button></div>
-    <form onSubmit={auth} className="stack"><label>아이디<input required value={form.username??""} onChange={e=>setField("username",e.target.value)} /></label>
-      {authMode==="register"&&<><label>이름<input required value={form.displayName??""} onChange={e=>setField("displayName",e.target.value)} /></label><label>이메일<input type="email" value={form.email??""} onChange={e=>setField("email",e.target.value)} /></label></>}
+  if(!user) return <main className="authShell"><section className="authCard"><div className="brandMark">NX</div><p className="eyebrow">NEXORA WORKSPACE</p><h1>협업을 하나의 흐름으로</h1><p className="muted">업무 전달부터 결재, 일정, 대화까지 한곳에서 관리합니다.</p>
+    {authMode!=="recover"&&<div className="tabs"><button className={authMode==="login"?"chosen":""} onClick={()=>setAuthMode("login")}>로그인</button><button className={authMode==="register"?"chosen":""} onClick={()=>setAuthMode("register")}>회원가입</button></div>}
+    {authMode==="recover" ? <>
+      {recoveryStep==="request"&&<form onSubmit={requestRecovery} className="stack"><h3>비밀번호 재설정</h3><label>아이디<input required value={form.username??""} onChange={e=>setField("username",e.target.value)}/></label><label>본인인증 수단<select value={form.recoveryChannel??"EMAIL"} onChange={e=>setField("recoveryChannel",e.target.value)}><option value="EMAIL">가입 이메일</option><option value="PHONE">가입 휴대전화</option></select></label><button className="primary wide" disabled={busy}>인증번호 발송</button></form>}
+      {recoveryStep==="verify"&&<form onSubmit={verifyRecovery} className="stack"><h3>인증번호 확인</h3><label>6자리 인증번호<input required inputMode="numeric" maxLength={6} value={form.recoveryCode??""} onChange={e=>setField("recoveryCode",e.target.value)}/></label><button className="primary wide" disabled={busy}>본인인증</button></form>}
+      {recoveryStep==="reset"&&<form onSubmit={completeRecovery} className="stack"><h3>새 비밀번호 설정</h3><label>새 비밀번호<input required type="password" minLength={12} value={form.newPassword??""} onChange={e=>setField("newPassword",e.target.value)}/></label><small className="muted">비밀번호는 12자 이상이어야 합니다.</small><button className="primary wide" disabled={busy}>비밀번호 변경</button></form>}
+      <button className="subtle" onClick={()=>{setAuthMode("login");setRecoveryStep("request");setForm({});}}>로그인으로 돌아가기</button>
+    </> : <form onSubmit={auth} className="stack"><label>아이디<input required value={form.username??""} onChange={e=>setField("username",e.target.value)} /></label>
+      {authMode==="register"&&<><label>이름<input required value={form.displayName??""} onChange={e=>setField("displayName",e.target.value)} /></label><label>이메일<input type="email" value={form.email??""} onChange={e=>setField("email",e.target.value)} /></label><label>휴대전화<input value={form.phone??""} onChange={e=>setField("phone",e.target.value)} /></label></>}
       <label>비밀번호<input required type="password" value={form.password??""} onChange={e=>setField("password",e.target.value)} /></label>
-      {authMode==="register"&&<small className="muted">비밀번호는 10자 이상이어야 합니다. 가입 후 관리자 승인이 필요합니다.</small>}
+      {authMode==="register"&&<small className="muted">비밀번호는 12자 이상이어야 합니다. 가입 후 관리자 승인이 필요합니다.</small>}
       <button className="primary wide" disabled={busy}>{busy?"처리 중...":authMode==="login"?"로그인":"가입 신청"}</button>
-    </form><small className="muted">승인 대기 계정은 승인 완료 전까지 서비스를 이용할 수 없습니다.</small></section>{notice&&<div className="toast">{notice}</div>}</main>;
+      {authMode==="login"&&<button type="button" className="subtle" onClick={()=>{setAuthMode("recover");setRecoveryStep("request");setForm({username:form.username??""});}}>비밀번호를 잊으셨습니까?</button>}
+    </form>}
+    <small className="muted">승인 대기 계정은 승인 완료 전까지 서비스를 이용할 수 없습니다. 계정 잠금은 자동 해제되지 않으며 등록된 연락처 본인인증 후 비밀번호를 재설정해야 합니다.</small></section>{notice&&<div className="toast">{notice}</div>}</main>;
 
   return <main className="shell">
-    <aside className="sidebar"><div className="logo"><span>EC</span><div><b>EC PLATFORM</b><small>WORKSPACE</small></div></div>
+    <aside className="sidebar"><div className="logo"><span>NX</span><div><b>NEXORA</b><small>WORKSPACE</small></div></div>
       <div className="workspaceTag">내 회사 <span>⌄</span></div><small className="navCaption">WORKSPACE</small>
       <nav>{nav.map(n=><button key={n} className={section===n?"navActive":""} onClick={()=>{setSection(n);setForm({});setActiveRoom("");}}><i>{({"대시보드":"▦","메모":"▤","전자결재":"✓","채팅":"◌","캘린더":"▦","조직도":"⌘","통합 검색":"⌕","알림":"♢","회원 관리":"♙","조직 관리":"▥","서버 관리":"⚙"} as any)[n]}</i>{n}</button>)}</nav>
       <div className="sideUser"><div className="avatar">{user.displayName?.slice(0,1)}</div><div><b>{user.displayName}</b><small>{roles.join(" · ")}</small></div><button onClick={logout}>↗</button></div>
@@ -193,11 +247,11 @@ export default function AppClient() {
         {section==="파일"&&<><div className="heading"><div><p className="eyebrow">SHARED STORAGE</p><h1>파일 관리</h1><p>접근 권한이 있는 메모·의견·채팅 첨부파일을 확인합니다.</p></div></div><section className="panel"><div className="panelHead"><h3>공유 파일</h3><button className="subtle" onClick={load}>새로고침</button></div>{data.map(file=><div className="listRow" key={file.id}><span><b>{file.originalName}</b><small>{file.memo?.title??file.opinion?.memo?.title??("채팅방 "+file.chatMessage?.roomId)} · {file.uploader?.displayName??"사용자"} · {Math.round(Number(file.size)/1024)} KB · {date(file.createdAt)}</small></span><a href={API+"/api/files/"+file.id} target="_blank" rel="noreferrer">다운로드</a></div>)}{!data.length&&<Empty/>}</section></>}
         {section==="통합 검색"&&<><div className="heading"><div><p className="eyebrow">GLOBAL SEARCH</p><h1>통합 검색</h1><p>접근 가능한 메모, 결재 문서, 구성원을 검색합니다.</p></div></div><form className="searchForm" onSubmit={async e=>{e.preventDefault();try{setResult(await api("/api/search?q="+encodeURIComponent(query)+"&from="+encodeURIComponent(form.from??"")+"&to="+encodeURIComponent(form.to??"")));}catch(x){flash(errText(x));}}}><input placeholder="검색어 입력" value={query} onChange={e=>setQuery(e.target.value)}/><input aria-label="시작일" type="date" value={form.from??""} onChange={e=>setField("from",e.target.value)}/><input aria-label="종료일" type="date" value={form.to??""} onChange={e=>setField("to",e.target.value)}/><button className="primary">검색</button></form>{result&&<div className="threeCol">{(["memos","approvals","users","departments"] as const).map(k=><section className="panel" key={k}><h3>{{memos:"메모",approvals:"전자결재",users:"구성원",departments:"부서"}[k]}</h3>{result[k]?.map((x:Row)=><div className="listRow" key={x.id}><b>{x.title??x.displayName??x.name}</b><small>{x.status??x.username??date(x.createdAt)}</small></div>)}</section>)}</div>}</>}
         {section==="알림"&&<><div className="heading"><div><p className="eyebrow">NOTIFICATIONS</p><h1>알림</h1><p>메모 수신, 결재 및 시스템 알림입니다.</p></div><button className="secondary" onClick={()=>action("/api/notifications/read-all","PUT")}>모두 읽음</button></div><section className="panel">{data.map(n=><div className={"listRow "+(!n.readAt?"unread":"")} key={n.id}><span><b>{n.title}</b><small>{n.body} · {date(n.createdAt)}</small></span>{!n.readAt&&<button className="secondary" onClick={()=>action("/api/notifications/"+n.id+"/read","PUT")}>읽음</button>}</div>)}{!data.length&&<Empty/>}</section></>}
-        {section==="내 프로필"&&<><div className="heading"><div><p className="eyebrow">ACCOUNT</p><h1>내 프로필</h1><p>계정에 표시되는 사용자 정보를 수정합니다.</p></div></div><section className="panel"><form className="stack" onSubmit={e=>{e.preventDefault();action("/api/users/me/profile","PUT",{displayName:form.displayName??user.displayName,email:form.email??user.email,phone:form.phone??user.phone}).then(loadUser);}}><label>이름<input value={form.displayName??user.displayName??""} onChange={e=>setField("displayName",e.target.value)}/></label><label>이메일<input type="email" value={form.email??user.email??""} onChange={e=>setField("email",e.target.value)}/></label><label>전화번호<input value={form.phone??user.phone??""} onChange={e=>setField("phone",e.target.value)}/></label><button className="primary">프로필 저장</button></form></section></>}
+        {section==="내 프로필"&&<><div className="heading"><div><p className="eyebrow">ACCOUNT</p><h1>내 프로필</h1><p>계정에 표시되는 사용자 정보와 보안 설정입니다.</p></div></div><section className="panel"><form className="stack" onSubmit={e=>{e.preventDefault();action("/api/users/me/profile","PUT",{displayName:form.displayName??user.displayName}).then(loadUser);}}><label>이름<input value={form.displayName??user.displayName??""} onChange={e=>setField("displayName",e.target.value)}/></label><label>가입 이메일<input type="email" value={user.email??""} disabled/></label><label>가입 휴대전화<input value={user.phone??""} disabled/></label><small className="muted">계정 복구에 사용되는 연락처는 별도 본인인증 절차 없이 변경할 수 없습니다. 업무 기록 작성 이후에는 작성자 표시 보존을 위해 이름도 변경할 수 없습니다.</small><button className="primary">프로필 저장</button></form></section><section className="panel"><h3>계정 탈퇴</h3><p className="muted">탈퇴 즉시 로그인이 차단되고 모든 세션이 종료됩니다. 가입 개인정보는 탈퇴 후 6개월간 보관한 뒤 계정 식별정보를 익명화합니다. 작성한 메모·결재·대화 등 업무 기록은 삭제하지 않으며 작성자 표시는 유지됩니다.</p><form className="stack" onSubmit={withdrawAccount}><label>현재 비밀번호<input required type="password" value={form.withdrawPassword??""} onChange={e=>setField("withdrawPassword",e.target.value)}/></label><button className="danger" disabled={busy}>계정 탈퇴</button></form></section></>}
         {section==="회원 관리"&&<><div className="heading"><div><p className="eyebrow">ADMINISTRATION</p><h1>회원 관리</h1><p>가입 승인 및 계정 상태를 관리합니다.</p></div></div><section className="panel"><div className="panelHead"><h3>회원 목록</h3><button className="subtle" onClick={load}>새로고침</button></div>{data.map(u=><div className="listRow" key={u.id}><div className="memberInfo"><b>{u.displayName} ({u.username})</b><small>{u.email??"이메일 없음"} · {u.status} · ID {u.id}</small><div className="inlineForm wrap"><input placeholder="부서 ID" value={form["dept-"+u.id]??u.departmentId??""} onChange={e=>setField("dept-"+u.id,e.target.value)}/><input placeholder="팀 ID" value={form["team-"+u.id]??u.teamId??""} onChange={e=>setField("team-"+u.id,e.target.value)}/><button className="secondary" onClick={()=>action("/api/users/"+u.id+"/organization","PUT",{departmentId:form["dept-"+u.id]??u.departmentId,teamId:form["team-"+u.id]??u.teamId})}>조직 배정</button><input placeholder="역할 코드 쉼표 구분" value={form["roles-"+u.id]??u.roles?.map((r:Row)=>r.role?.code).join(",")??"MEMBER"} onChange={e=>setField("roles-"+u.id,e.target.value)}/><button className="secondary" onClick={()=>action("/api/users/"+u.id+"/roles","PUT",{roles:(form["roles-"+u.id]??u.roles?.map((r:Row)=>r.role?.code).join(",")??"MEMBER").split(",").map((x:string)=>x.trim()).filter(Boolean)})}>권한 저장</button></div></div><div className="actions">{u.status==="PENDING"&&<><button className="secondary" onClick={()=>action("/api/users/"+u.id+"/status","PUT",{status:"APPROVED"})}>승인</button><button className="danger" onClick={()=>action("/api/users/"+u.id+"/status","PUT",{status:"REJECTED"})}>반려</button></>}{u.status==="APPROVED"&&<button className="danger" onClick={()=>action("/api/users/"+u.id+"/status","PUT",{status:"SUSPENDED"})}>정지</button>}</div></div>)}</section></>}
         {section==="조직 관리"&&<><div className="heading"><div><p className="eyebrow">ADMINISTRATION</p><h1>조직 관리</h1><p>부서 및 팀을 생성합니다.</p></div></div><div className="twoCol">{canAdmin&&<section className="panel"><h3>부서 생성</h3><form className="stack" onSubmit={e=>{e.preventDefault();submitForm("/api/departments",{name:form.name,description:form.description});}}><label>부서명<input value={form.name??""} onChange={e=>setField("name",e.target.value)}/></label><label>설명<textarea value={form.description??""} onChange={e=>setField("description",e.target.value)}/></label><button className="primary">부서 생성</button></form></section>}{(canAdmin||canDept)&&<section className="panel"><h3>팀 생성</h3><form className="stack" onSubmit={e=>{e.preventDefault();submitForm("/api/teams",{name:form.teamName,departmentId:form.departmentId??user.departmentId});}}><label>팀명<input value={form.teamName??""} onChange={e=>setField("teamName",e.target.value)}/></label><label>부서 ID<input value={form.departmentId??user.departmentId??""} onChange={e=>setField("departmentId",e.target.value)}/></label><button className="primary">팀 생성</button></form></section>}</div><section className="panel"><h3>조직 목록</h3>{data.map(dep=><div className="orgDepartment" key={dep.id}><div className="panelHead"><b>{dep.name} (부서 ID {dep.id})</b><div className="actions">{(canAdmin||canDept)&&<><button className="secondary" onClick={()=>action("/api/departments/"+dep.id,"PUT",{name:prompt("수정할 부서명",dep.name)??dep.name,description:dep.description})}>수정</button><button className="danger" onClick={()=>action("/api/departments/"+dep.id,"DELETE")}>삭제</button></>}</div></div>{dep.teams?.map((team:Row)=><div className="teamBlock" key={team.id}><div className="panelHead"><b>{team.name} (팀 ID {team.id})</b>{(canAdmin||canDept||String(user.teamId)===String(team.id))&&<div className="actions"><button className="secondary" onClick={()=>action("/api/teams/"+team.id,"PUT",{name:prompt("수정할 팀명",team.name)??team.name})}>수정</button><button className="danger" onClick={()=>action("/api/teams/"+team.id,"DELETE")}>삭제</button></div>}</div><div className="orgGrid">{team.users?.map((u:Row)=><span className="person" key={u.id}>{u.displayName} <small>#{u.id}</small>{(canAdmin||canDept||String(user.teamId)===String(team.id))&&<button onClick={()=>action("/api/teams/"+team.id+"/members/"+u.id,"DELETE")}>×</button>}</span>)}</div>{(canAdmin||canDept||String(user.teamId)===String(team.id))&&<form className="inlineForm" onSubmit={e=>{e.preventDefault();action("/api/teams/"+team.id+"/members","POST",{userIds:(form["teamMembers-"+team.id]??"").split(",").map((x:string)=>x.trim()).filter(Boolean)}).then(load);}}><input placeholder="추가할 사용자 ID" value={form["teamMembers-"+team.id]??""} onChange={e=>setField("teamMembers-"+team.id,e.target.value)}/><button className="secondary">팀원 추가</button></form>}</div>)}</div>)}</section></>}
         {section==="시스템 설정"&&canAdmin&&<><div className="heading"><div><p className="eyebrow">WORKSPACE CONFIGURATION</p><h1>시스템 설정</h1><p>서비스 설정 값을 JSON 형식으로 관리합니다.</p></div></div><section className="panel"><form className="inlineForm" onSubmit={e=>{e.preventDefault();let value:any;try{value=JSON.parse(form.settingValue??"null");}catch{flash("값은 올바른 JSON이어야 합니다.");return;}action("/api/admin/settings/"+encodeURIComponent(form.settingKey),"PUT",{value});}}><input placeholder="설정 키" value={form.settingKey??""} onChange={e=>setField("settingKey",e.target.value)}/><input placeholder='JSON 값 예: "회사명"' value={form.settingValue??""} onChange={e=>setField("settingValue",e.target.value)}/><button className="primary">설정 저장</button></form>{data.map(s=><div className="listRow" key={s.key}><span><b>{s.key}</b><small>{JSON.stringify(s.value)}</small></span></div>)}</section></>}
-        {section==="서버 관리"&&canServer&&<><div className="heading"><div><p className="eyebrow">SERVER OPERATIONS</p><h1>서버 관리자</h1><p>서비스 계정과 분리된 운영 정보 및 전체 활동 로그입니다.</p></div></div><div className="statsGrid">{Object.entries(result??{}).filter(([k])=>!["backups","errors"].includes(k)).map(([k,v])=><article className="statCard" key={k}><small>{k}</small><b>{String(v)}</b></article>)}</div><section className="panel"><div className="panelHead"><h3>DB 백업</h3><button className="primary" onClick={()=>action("/api/admin/backups","POST")}>지금 백업</button></div>{(result?.backups??[]).map((b:Row)=><div className="listRow" key={b.id}><span><b>{b.filename}</b><small>{b.status} · {Math.round(Number(b.size)/1024)} KB · {date(b.createdAt)}</small></span>{b.status==="COMPLETED"&&<div className="actions"><a href={API+"/api/admin/backups/"+b.id+"/download"}>다운로드</a><button className="danger" onClick={()=>{if(prompt("현재 데이터베이스가 백업 시점으로 덮어써집니다. RESTORE_DATABASE를 입력하세요.")==="RESTORE_DATABASE")action("/api/admin/backups/"+b.id+"/restore","POST",{confirm:"RESTORE_DATABASE"});}}>복구</button></div>}</div>)}</section><section className="panel"><h3>시스템 오류 (최근 500건)</h3>{(result?.errors??[]).map((e:Row)=><div className="listRow" key={e.id}><span><b>{e.statusCode} · {e.method} {e.path}</b><small>{e.message} · {date(e.createdAt)}</small></span></div>)}</section><section className="panel"><h3>활동 로그 (최근 500건)</h3>{data.map(l=><div className="listRow" key={l.id}><span><b>{l.action}</b><small>{l.actor?.displayName??"시스템"} · {l.targetType} #{l.targetId} · {date(l.createdAt)} · {l.ipAddress}</small></span></div>)}</section></>}
+        {section==="서버 관리"&&canServer&&<><div className="heading"><div><p className="eyebrow">SERVER OPERATIONS</p><h1>서버 관리자</h1><p>서비스 계정과 분리된 운영 정보 및 전체 활동 로그입니다.</p></div></div><div className="statsGrid">{Object.entries(result??{}).filter(([k])=>!["backups","errors"].includes(k)).map(([k,v])=><article className="statCard" key={k}><small>{k}</small><b>{String(v)}</b></article>)}</div><section className="panel"><div className="panelHead"><h3>서버 JSON Outbox</h3><span className="muted">{result?.jsonOutbox?.enabled?"암호화 저장소 활성":"비활성"}</span></div><div className="statsGrid"><article className="statCard"><small>동기화 대기</small><b>{result?.jsonOutbox?.pending?.length??0}</b></article><article className="statCard"><small>충돌 보관</small><b>{result?.jsonOutbox?.conflicts?.length??0}</b></article></div><h4>대기 작업</h4>{(result?.jsonOutbox?.pending??[]).map((x:Row)=><div className="listRow" key={x.id}><span><b>{x.method??"POST"} {x.path}</b><small>사용자 #{x.userId} · {date(x.createdAt)} · 재시도 {x.attempts}회</small></span></div>)}<h4>충돌 작업</h4>{(result?.jsonOutbox?.conflicts??[]).map((x:Row)=><div className="listRow" key={x.id}><span><b>{x.path}</b><small>사용자 #{x.userId} · {x.lastError} · {date(x.createdAt)}</small></span></div>)}{!result?.jsonOutbox?.enabled&&<small className="muted">JSON_FALLBACK_ENCRYPTION_KEY 설정 후 활성화됩니다.</small>}</section><section className="panel"><div className="panelHead"><h3>DB 백업</h3><button className="primary" onClick={()=>action("/api/admin/backups","POST")}>지금 백업</button></div>{(result?.backups??[]).map((b:Row)=><div className="listRow" key={b.id}><span><b>{b.filename}</b><small>{b.status} · {Math.round(Number(b.size)/1024)} KB · {date(b.createdAt)}</small></span>{b.status==="COMPLETED"&&<div className="actions"><a href={API+"/api/admin/backups/"+b.id+"/download"}>다운로드</a><button className="danger" onClick={()=>{if(prompt("현재 데이터베이스가 백업 시점으로 덮어써집니다. RESTORE_DATABASE를 입력하세요.")==="RESTORE_DATABASE")action("/api/admin/backups/"+b.id+"/restore","POST",{confirm:"RESTORE_DATABASE"});}}>복구</button></div>}</div>)}</section><section className="panel"><h3>시스템 오류 (최근 500건)</h3>{(result?.errors??[]).map((e:Row)=><div className="listRow" key={e.id}><span><b>{e.statusCode} · {e.method} {e.path}</b><small>{e.message} · {date(e.createdAt)}</small></span></div>)}</section><section className="panel"><h3>활동 로그 (최근 500건)</h3>{data.map(l=><div className="listRow" key={l.id}><span><b>{l.action}</b><small>{l.actor?.displayName??"시스템"} · {l.targetType} #{l.targetId} · {date(l.createdAt)} · {l.ipAddress}</small></span></div>)}</section></>}
         {busy&&<div className="loading">불러오는 중...</div>}
       </div>
     </section>

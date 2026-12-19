@@ -4,12 +4,15 @@ dotenv.config({ path: process.env.ENV_FILE ?? "../../.env" });
 import { NestFactory } from "@nestjs/core";
 import { ValidationPipe } from "@nestjs/common";
 import helmet from "helmet";
+import { json, urlencoded } from "express";
 import { AppModule } from "./app.module";
 
 (BigInt.prototype as any).toJSON = function () { return this.toString(); };
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule, { bodyParser: true });
+  const app = await NestFactory.create(AppModule, { bodyParser: false });
+  app.use(json({ limit: "1mb" }));
+  app.use(urlencoded({ extended: true, limit: "1mb" }));
   app.getHttpAdapter().getInstance().set("trust proxy", 1);
   app.use(helmet());
   app.setGlobalPrefix("");

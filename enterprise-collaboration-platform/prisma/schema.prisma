@@ -59,6 +59,10 @@ model User {
  email String? @unique @db.VarChar(190)
  phone String? @db.VarChar(40)
  status UserStatus @default(PENDING)
+ failedLoginAttempts Int @default(0) @map("failed_login_attempts")
+ lockedAt DateTime? @map("locked_at")
+ withdrawnAt DateTime? @map("withdrawn_at")
+ withdrawnAnonymizedAt DateTime? @map("withdrawn_anonymized_at")
  departmentId BigInt? @map("department_id")
  teamId BigInt? @map("team_id")
  createdAt DateTime @default(now()) @map("created_at")
@@ -85,6 +89,8 @@ model User {
  uploadedFiles StoredFile[]
  auditLogs AuditLog[]
  idempotencyRecords IdempotencyRecord[]
+ verificationChallenges VerificationChallenge[]
+ passwordResetTokens PasswordResetToken[]
  @@map("users")
 }
 model Session {
@@ -92,6 +98,8 @@ model Session {
  tokenHash String @unique @map("token_hash") @db.Char(64)
  userId BigInt @map("user_id")
  expiresAt DateTime @map("expires_at")
+ idleExpiresAt DateTime? @map("idle_expires_at")
+ lastActivityAt DateTime @default(now()) @map("last_activity_at")
  createdAt DateTime @default(now()) @map("created_at")
  user User @relation(fields:[userId], references:[id], onDelete:Cascade)
  @@index([userId,expiresAt])
@@ -344,6 +352,7 @@ model AuditLog {
  beforeData Json? @map("before_data")
  afterData Json? @map("after_data")
  requestData Json? @map("request_data")
+ retentionClass String @default("GENERAL") @map("retention_class") @db.VarChar(32)
  createdAt DateTime @default(now()) @map("created_at")
  actor User? @relation(fields:[actorUserId], references:[id], onDelete:SetNull)
  @@index([actorUserId,createdAt])
@@ -414,4 +423,32 @@ model IdempotencyRecord {
  user User? @relation(fields:[userId], references:[id], onDelete:SetNull)
  @@index([userId,createdAt])
  @@map("idempotency_records")
+}
+
+
+model VerificationChallenge {
+ id BigInt @id @default(autoincrement())
+ userId BigInt @map("user_id")
+ channel String @db.VarChar(10)
+ codeHash String @map("code_hash") @db.Char(64)
+ expiresAt DateTime @map("expires_at")
+ attempts Int @default(0)
+ consumedAt DateTime? @map("consumed_at")
+ createdAt DateTime @default(now()) @map("created_at")
+ user User @relation(fields:[userId], references:[id], onDelete:Cascade)
+ @@index([userId,createdAt])
+ @@index([expiresAt,consumedAt])
+ @@map("verification_challenges")
+}
+
+model PasswordResetToken {
+ id BigInt @id @default(autoincrement())
+ userId BigInt @map("user_id")
+ tokenHash String @unique @map("token_hash") @db.Char(64)
+ expiresAt DateTime @map("expires_at")
+ consumedAt DateTime? @map("consumed_at")
+ createdAt DateTime @default(now()) @map("created_at")
+ user User @relation(fields:[userId], references:[id], onDelete:Cascade)
+ @@index([userId,expiresAt])
+ @@map("password_reset_tokens")
 }

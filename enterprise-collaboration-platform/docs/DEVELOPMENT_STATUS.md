@@ -1,6 +1,6 @@
 # 개발 상태
 
-기준 브랜치: `feature/full-platform-implementation`
+기준 브랜치: `main`
 
 ## 구현된 기능
 
@@ -62,3 +62,46 @@
 - CI는 타입·스키마·프로덕션 빌드를 검사하며, 자동화된 API 통합·권한 우회·부하·침투 테스트는 추가해야 함
 
 실제 서비스 운영 전에는 위 항목을 완료하고, 초기 관리자 비밀번호와 DB 비밀번호를 강력한 비밀정보로 교체해야 합니다.
+
+
+## NEXORA 실행 기반 추가
+
+- 서비스 브랜드를 NEXORA로 통일하고 웹 페이지 제목 및 설명 메타데이터를 갱신했습니다.
+- 프로젝트 루트에 npm workspaces, Node.js 22 버전 고정, API/Web 통합 개발 명령을 추가했습니다.
+- Docker 없이 로컬 Node.js와 별도 MySQL을 사용하는 실행 절차를 문서화했습니다.
+- Prisma seed 실행에 필요한 `tsx`를 API 런타임 의존성으로 포함했습니다.
+- GitHub Actions를 npm workspace 기반 빌드 절차로 변경했습니다.
+
+## 이번 변경의 검증 한계
+
+- 소스 변경은 GitHub에 반영했으나, 이 실행 환경에서 npm install, Prisma 연결, API 빌드 및 Next.js 빌드를 직접 실행하지 않았습니다.
+- GitHub Actions의 push 실행 결과를 확인한 뒤 빌드 성공 여부를 확정해야 합니다.
+- JSON 오프라인 저장은 여전히 브라우저 Local Storage 기반 캐시/Outbox입니다. 서버 측 JSON 저장소, 파일 잠금·저널·백업, 서버 영속 Outbox는 별도 구현이 필요합니다.
+- 로그인 잠금 및 본인인증 기반 비밀번호 재설정, 탈퇴 시 작성자 스냅샷 보존, 개인정보 보관기간 정책은 V2.2 요구사항과 실제 코드의 대조 검증이 남아 있습니다.
+
+
+## 계정 보안·보존·오프라인 통합 작업
+
+- 로그인 실패 5회 누적 계정 잠금, 잠금 자동 해제 금지, 인증 후 비밀번호 재설정 구현
+- 기존 계정에 등록된 이메일(SMTP) 또는 휴대전화(SMS 어댑터) OTP 발송·검증 및 일회성 15분 재설정 토큰 구현
+- 일반 세션 유휴 30분, 서버 관리자 유휴 15분, 절대 만료 12시간 적용
+- 회원 탈퇴 시 세션·인증 토큰 폐기, 계정 로그인 차단, 업무 기록과 작성자 표시 보존
+- 탈퇴 6개월 후 계정 이메일·전화번호·아이디 익명화, 작성자 표시용 이름은 업무 기록 보존을 위해 유지
+- 일반 감사·오류 로그 6개월, 개인정보 접근 로그 1년 보존 작업 추가
+- AES-256-GCM 암호화 서버 JSON Outbox, 암호화 세션 캐시, 메모·일정 생성 제한 큐, SQL 복구 후 순차 재생 및 idempotency 처리 추가
+- 브라우저 GET 캐시와 로컬 Outbox는 유지. 서버 JSON Outbox는 단일 API 인스턴스 기반이며 전체 MySQL 대체 DB는 아님.
+
+## 운영 환경 설정 필수
+
+- JSON_FALLBACK_ENCRYPTION_KEY: openssl rand -hex 32로 생성한 64자리 16진수 키
+- OTP_PEPPER: OTP 코드 HMAC용 32바이트 이상 비밀키
+- SMTP_*: 이메일 OTP 발송용 SMTP 설정
+- SMS_PROVIDER_URL, SMS_API_TOKEN, SMS_SENDER: POST { to, from, message }를 받는 SMS 공급자 어댑터 설정
+- 설정되지 않은 본인인증 채널은 사용할 수 없으며, 서버 JSON Outbox는 암호화 키가 없으면 비활성화됨.
+
+## 검증 상태
+
+- 기존 GitHub Actions에서는 워크스페이스 구성의 Prisma 검증, Prisma Client 생성, API 빌드, 웹 빌드 및 Docker 이미지 빌드가 성공함.
+- 이번 계정 보안·보존·JSON Outbox 변경분은 새 CI 실행을 통해 다시 검증해야 함.
+- CI에는 로컬 SMS 모의 공급자를 이용한 OTP 발송·검증·일회성 재설정, 로그인 잠금, 탈퇴·작성자 보존, MySQL 장애 중 서버 JSON Outbox 재생 테스트를 추가했습니다.
+- 실제 SMTP/SMS 공급자 실발송, 운영 DB 장애·복구 및 백업 복구 리허설은 배포 환경 자격증명으로 추가 검증해야 합니다.

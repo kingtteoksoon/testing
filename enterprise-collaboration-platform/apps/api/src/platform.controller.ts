@@ -1,23 +1,41 @@
 import {
-  BadRequestException, Body, Controller, ForbiddenException, Get, NotFoundException,
+  BadRequestException, Body, Controller, ForbiddenException, Get, NotFoundException, ServiceUnavailableException, HttpException,
   Param, Post, Put, Delete, Req, Res, UnauthorizedException, UseInterceptors,
   UploadedFile
 } from "@nestjs/common";
 import { Throttle } from "@nestjs/throttler";
 import { FileInterceptor } from "@nestjs/platform-express";
 import type { Request, Response } from "express";
-import { createHash, randomBytes, scryptSync, timingSafeEqual } from "crypto";
+import { createHash, createHmac, randomBytes, randomInt, scryptSync, timingSafeEqual } from "crypto";
+import * as nodemailer from "nodemailer";
 import { mkdirSync, writeFileSync, existsSync, readdirSync, statSync } from "fs";
 import { cpus, freemem, totalmem, uptime } from "os";
 import { join, basename, extname } from "path";
 import { PrismaService } from "./prisma.service";
 import { BackupService } from "./backup.service";
+import { JsonFallbackStore } from "./json-fallback.store";
 
 type Actor = { id: bigint; username: string; displayName: string; email: string | null; phone: string | null; status: string; roles: string[]; departmentId: bigint | null; teamId: bigint | null };
 @Controller("api")
 export class PlatformController {
-  constructor(private readonly db: PrismaService, private readonly backups: BackupService) {}
+  constructor(private readonly db: PrismaService, private readonly backups: BackupService, private readonly fallback: JsonFallbackStore) {}
   private hash(v: string) { return createHash("sha256").update(v).digest("hex"); }
+  private sanitizeAudit(value: any): any {
+    const blocked = new Set(["password", "passwordhash", "token", "secret", "authorization", "code", "otp", "resettoken", "idempotencykey", "email", "phone", "currentpassword", "newpassword", "content", "message", "description", "text", "body", "title", "username", "displayname", "comment", "file", "filename", "originalname"]);
+    if (Array.isArray(value)) return value.map(item => this.sanitizeAudit(item));
+    if (value && typeof value === "object") {
+      const safe: Record<string, unknown> = {};
+      for (const [key, item] of Object.entries(value)) if (!blocked.has(key.toLowerCase())) safe[key] = this.sanitizeAudit(item);
+      return safe;
+    }
+    if (typeof value === "string") return value.slice(0, 500);
+    return value;
+  }
+  private otpHash(userId: bigint, code: string) {
+    const pepper = process.env.OTP_PEPPER ?? "";
+    if (pepper.length < 32) throw new ServiceUnavailableException("OTP_PEPPER 보안 키가 설정되지 않았습니다.");
+    return createHmac("sha256", pepper).update(`${userId}:${code}`).digest("hex");
+  }
   private directorySize(path: string): number {
     if (!existsSync(path)) return 0;
     try { return readdirSync(path, { withFileTypes: true }).reduce((total, entry) => {
@@ -43,16 +61,52 @@ export class PlatformController {
   private async actor(req: Request): Promise<Actor> {
     const token = this.cookie(req);
     if (!token) throw new UnauthorizedException("로그인이 필요합니다.");
+    const available = await this.db.databaseAvailable();
+    if (!available) {
+      const cached = await this.fallback.getSession(token);
+      const now = Date.now();
+      if (!cached || Date.parse(cached.expiresAt) <= now || Date.parse(cached.idleExpiresAt) <= now || cached.actor.status !== "APPROVED") {
+        throw new UnauthorizedException("세션이 만료되었거나 오프라인 인증 정보가 없습니다.");
+      }
+      const path = req.path ?? "";
+      if (path !== "/api/auth/me" && path !== "/api/offline/outbox") {
+        throw new ServiceUnavailableException("DB 연결이 복구될 때까지 이 작업은 읽기 전용입니다.");
+      }
+      const x = cached.actor;
+      return { id: BigInt(x.id), username: x.username, displayName: x.displayName, email: x.email, phone: x.phone, status: x.status, roles: x.roles, departmentId: x.departmentId ? BigInt(x.departmentId) : null, teamId: x.teamId ? BigInt(x.teamId) : null };
+    }
     const session = await this.db.session.findUnique({ where: { tokenHash: this.hash(token) }, include: { user: { include: { roles: { include: { role: true } } } } } });
-    if (!session || session.expiresAt < new Date() || session.user.status !== "APPROVED") throw new UnauthorizedException("세션이 만료되었거나 승인되지 않은 계정입니다.");
+    const now = new Date();
+    if (!session || session.expiresAt <= now || (session.idleExpiresAt && session.idleExpiresAt <= now) || session.user.status !== "APPROVED" || session.user.lockedAt) {
+      throw new UnauthorizedException("세션이 만료되었거나 승인되지 않은 계정입니다.");
+    }
     const u = session.user;
     const roles = u.roles.map(x => x.role.code);
     const isServerOnly = roles.includes("SERVER_ADMIN") && !roles.some(r => ["SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD", "TEAM_LEADER", "MEMBER"].includes(r));
     const path = req.path ?? "";
     if (isServerOnly && !path.startsWith("/api/admin") && !path.startsWith("/api/auth")) throw new ForbiddenException("서버 관리자 계정은 기업 업무 데이터에 접근할 수 없습니다.");
-    return { id: u.id, username: u.username, displayName: u.displayName, email: u.email, phone: u.phone, status: u.status, roles, departmentId: u.departmentId, teamId: u.teamId };
+    const idleMinutes = isServerOnly ? 15 : 30;
+    const idleExpiresAt = new Date(Math.min(session.expiresAt.getTime(), now.getTime() + idleMinutes * 60_000));
+    await this.db.session.update({ where: { id: session.id }, data: { lastActivityAt: now, idleExpiresAt } });
+    const actor = { id: u.id, username: u.username, displayName: u.displayName, email: u.email, phone: u.phone, status: u.status, roles, departmentId: u.departmentId, teamId: u.teamId };
+    await this.fallback.cacheSession(token, { actor: { ...actor, id: String(actor.id), departmentId: actor.departmentId ? String(actor.departmentId) : null, teamId: actor.teamId ? String(actor.teamId) : null }, token, expiresAt: session.expiresAt.toISOString(), idleExpiresAt: idleExpiresAt.toISOString() }).catch(() => undefined);
+    return actor;
   }
   private has(a: Actor, ...roles: string[]) { return a.roles.some(r => roles.includes(r)); }
+  private async hasAuthoredContent(userId: bigint) {
+    const counts = await Promise.all([
+      this.db.memo.count({ where: { authorId: userId } }),
+      this.db.memoOpinion.count({ where: { authorId: userId } }),
+      this.db.approvalDocument.count({ where: { authorId: userId } }),
+      this.db.approvalHistory.count({ where: { actorId: userId } }),
+      this.db.approvalLine.count({ where: { approverId: userId } }),
+      this.db.chatMessage.count({ where: { senderId: userId } }),
+      this.db.calendarEvent.count({ where: { ownerId: userId } }),
+      this.db.calendarParticipant.count({ where: { userId } }),
+      this.db.memoForward.count({ where: { OR: [{ fromUserId: userId }, { toUserId: userId }] } })
+    ]);
+    return counts.some(count => count > 0);
+  }
   private async assertApprovedUsers(ids: bigint[]) {
     const unique = Array.from(new Set<bigint>(ids));
     if (!unique.length) return;
@@ -63,8 +117,9 @@ export class PlatformController {
   private async audit(req: Request, a: Actor | null, action: string, targetType?: string, targetId?: string, before?: unknown, after?: unknown) {
     await this.db.auditLog.create({ data: {
       actorUserId: a?.id, action, targetType, targetId, ipAddress: req.ip,
-      beforeData: before as any, afterData: after as any,
-      requestData: { method: req.method, path: req.originalUrl }
+      beforeData: this.sanitizeAudit(before) as any, afterData: this.sanitizeAudit(after) as any,
+      retentionClass: /READ|VIEW|DOWNLOAD|SEARCH/.test(action) ? "PERSONAL_DATA_ACCESS" : "GENERAL",
+      requestData: { method: req.method, path: req.path }
     }});
   }
   private async notify(userId: bigint, type: any, title: string, body?: string, targetType?: string, targetId?: string) {
@@ -83,40 +138,204 @@ export class PlatformController {
     return memo;
   }
 
-  @Get("health") async health() { const database = await this.db.databaseAvailable(); return { status: "ok", service: "ecp-api", database: database ? "connected" : "disconnected", offlineMode: !database, time: new Date().toISOString() }; }
+  @Get("health") async health() { const database = await this.db.databaseAvailable(); const serverOutbox = await this.fallback.stats().catch(() => ({ enabled: false, pending: 0, conflicts: 0 })); return { status: "ok", service: "nexora-api", database: database ? "connected" : "disconnected", offlineMode: !database, serverOutbox, time: new Date().toISOString() }; }
 
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @Post("auth/register") async register(@Body() b: any, @Req() req: Request) {
-    if (!b.username || !b.password || !b.displayName || String(b.password).length < 10) throw new BadRequestException("아이디, 이름, 10자 이상의 비밀번호가 필요합니다.");
-    const exists = await this.db.user.findFirst({ where: { OR: [{ username: String(b.username) }, ...(b.email ? [{ email: String(b.email) }] : [])] } });
-    if (exists) throw new BadRequestException("이미 사용 중인 아이디 또는 이메일입니다.");
-    const u = await this.db.user.create({ data: { username: String(b.username), passwordHash: this.password(String(b.password)), displayName: String(b.displayName), email: b.email || null, status: "PENDING" } });
+    if (!b.username || !b.password || !b.displayName || String(b.username).length > 80 || String(b.displayName).length > 100 || String(b.password).length < 12 || String(b.password).length > 256 || (b.email && String(b.email).length > 190) || (b.phone && String(b.phone).length > 40)) throw new BadRequestException("아이디, 이름, 연락처 형식과 12~256자 비밀번호를 확인하십시오.");
+    const exists = await this.db.user.findFirst({ where: { OR: [{ username: String(b.username) }, ...(b.email ? [{ email: String(b.email) }] : []), ...(b.phone ? [{ phone: String(b.phone) }] : [])] } });
+    if (exists) throw new BadRequestException("이미 사용 중인 아이디 또는 연락처입니다.");
+    const u = await this.db.user.create({ data: { username: String(b.username), passwordHash: this.password(String(b.password)), displayName: String(b.displayName), email: b.email || null, phone: b.phone || null, status: "PENDING" } });
     const role = await this.db.role.upsert({ where: { code: "MEMBER" }, create: { code: "MEMBER", name: "일반 회원" }, update: {} });
     await this.db.userRole.create({ data: { userId: u.id, roleId: role.id } });
-    await this.db.auditLog.create({ data: { actorUserId: u.id, action: "USER_REGISTER", targetType: "user", targetId: String(u.id), ipAddress: req.ip, afterData: { username: u.username } } });
+    await this.db.auditLog.create({ data: { actorUserId: u.id, action: "USER_REGISTER", targetType: "user", targetId: String(u.id), ipAddress: req.ip, afterData: { status: u.status } } });
     return { id: u.id, status: u.status, message: "가입 신청이 완료되었습니다. 관리자 승인 후 이용할 수 있습니다." };
   }
+
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @Post("auth/login") async login(@Body() b: any, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const u = await this.db.user.findUnique({ where: { username: String(b.username ?? "") }, include: { roles: { include: { role: true } } } });
-    if (!u || !this.verifyPassword(String(b.password ?? ""), u.passwordHash)) throw new UnauthorizedException("아이디 또는 비밀번호가 올바르지 않습니다.");
+    if (!u) throw new UnauthorizedException("아이디 또는 비밀번호가 올바르지 않습니다.");
+    if (String(b.password ?? "").length > 256) throw new UnauthorizedException("아이디 또는 비밀번호가 올바르지 않습니다.");
     if (u.status !== "APPROVED") throw new ForbiddenException("계정이 승인되지 않았거나 이용할 수 없는 상태입니다.");
+    if (u.lockedAt) throw new HttpException("로그인 시도 초과로 계정이 잠겼습니다. 등록된 이메일 또는 휴대전화 본인인증 후 비밀번호를 재설정하십시오.", 423);
+    if (!this.verifyPassword(String(b.password ?? ""), u.passwordHash)) {
+      const failed = await this.db.user.update({ where: { id: u.id }, data: { failedLoginAttempts: { increment: 1 } }, select: { failedLoginAttempts: true } });
+      if (failed.failedLoginAttempts >= 5) {
+        await this.db.user.update({ where: { id: u.id }, data: { lockedAt: new Date() } });
+        await this.db.session.deleteMany({ where: { userId: u.id } });
+        await this.fallback.removeUserSessions(String(u.id)).catch(() => undefined);
+        throw new HttpException("로그인 실패 5회로 계정이 잠겼습니다. 등록된 연락처 본인인증 후 비밀번호를 재설정하십시오.", 423);
+      }
+      throw new UnauthorizedException("아이디 또는 비밀번호가 올바르지 않습니다.");
+    }
+    const now = new Date();
+    const roles = u.roles.map(x => x.role.code);
+    const isAdmin = roles.includes("SERVER_ADMIN") && !roles.some(r => ["SUPER_ADMIN", "COMPANY_ADMIN", "DEPARTMENT_HEAD", "TEAM_LEADER", "MEMBER"].includes(r));
+    const expiresAt = new Date(now.getTime() + 12 * 60 * 60 * 1000);
+    const idleExpiresAt = new Date(now.getTime() + (isAdmin ? 15 : 30) * 60 * 1000);
     const token = randomBytes(32).toString("hex");
-    await this.db.session.create({ data: { tokenHash: this.hash(token), userId: u.id, expiresAt: new Date(Date.now() + 1000 * 60 * 60 * 24 * 7) } });
-    res.setHeader("Set-Cookie", `ecp_session=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=604800${process.env.NODE_ENV === "production" ? "; Secure" : ""}`);
-    await this.audit(req, { id: u.id, username: u.username, displayName: u.displayName, status: u.status, roles: u.roles.map(x=>x.role.code), email:u.email, phone:u.phone, departmentId:u.departmentId, teamId:u.teamId }, "LOGIN", "user", String(u.id));
-    return { id: u.id, username: u.username, displayName: u.displayName, roles: u.roles.map(x => x.role.code) };
+    await this.db.user.update({ where: { id: u.id }, data: { failedLoginAttempts: 0 } });
+    await this.db.session.create({ data: { tokenHash: this.hash(token), userId: u.id, expiresAt, idleExpiresAt, lastActivityAt: now } });
+    const actor = { id: u.id, username: u.username, displayName: u.displayName, email: u.email, phone: u.phone, status: u.status, roles, departmentId: u.departmentId, teamId: u.teamId };
+    await this.fallback.cacheSession(token, { actor: { ...actor, id: String(actor.id), departmentId: actor.departmentId ? String(actor.departmentId) : null, teamId: actor.teamId ? String(actor.teamId) : null }, token, expiresAt: expiresAt.toISOString(), idleExpiresAt: idleExpiresAt.toISOString() }).catch(() => undefined);
+    res.setHeader("Set-Cookie", `ecp_session=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=43200${process.env.NODE_ENV === "production" ? "; Secure" : ""}`);
+    await this.audit(req, actor, "LOGIN", "user", String(u.id));
+    return { id: u.id, username: u.username, displayName: u.displayName, roles };
   }
+
+  @Throttle({ default: { limit: 3, ttl: 60_000 } })
+  @Post("auth/recovery/request") async requestRecovery(@Body() b: any) {
+    const channel = String(b.channel ?? "").toUpperCase();
+    if (!["EMAIL", "PHONE"].includes(channel) || !b.username || String(b.username).length > 80) throw new BadRequestException("아이디와 인증 수단을 입력하십시오.");
+    if (String(process.env.OTP_PEPPER ?? "").length < 32) throw new ServiceUnavailableException("OTP_PEPPER 보안 키가 설정되지 않았습니다.");
+    if (channel === "EMAIL" && (!process.env.SMTP_HOST || !(process.env.SMTP_FROM || process.env.SMTP_USER))) throw new ServiceUnavailableException("이메일 발송 서버가 설정되지 않았습니다.");
+    if (channel === "PHONE" && (!process.env.SMS_PROVIDER_URL || !process.env.SMS_API_TOKEN || !process.env.SMS_SENDER)) throw new ServiceUnavailableException("문자 발송 서비스가 설정되지 않았습니다.");
+    const generic = (challengeId = randomBytes(6).readUIntBE(0, 6).toString()) => ({ ok: true, challengeId, message: "계정이 존재하고 등록된 연락처가 확인되면 인증번호를 발송합니다." });
+    const user = await this.db.user.findUnique({ where: { username: String(b.username) } });
+    const target = channel === "EMAIL" ? user?.email : user?.phone;
+    if (!user || user.status !== "APPROVED" || !target) return generic();
+    const recent = await this.db.verificationChallenge.findFirst({ where: { userId: user.id, channel, consumedAt: null, expiresAt: { gt: new Date() }, createdAt: { gt: new Date(Date.now() - 60_000) } }, orderBy: { createdAt: "desc" } });
+    if (recent) return generic(String(recent.id));
+    await this.db.verificationChallenge.deleteMany({ where: { userId: user.id, consumedAt: null } });
+    const code = randomInt(0, 1_000_000).toString().padStart(6, "0");
+    const challenge = await this.db.verificationChallenge.create({ data: { userId: user.id, channel, codeHash: this.otpHash(user.id, code), expiresAt: new Date(Date.now() + 10 * 60_000) } });
+    try {
+      if (channel === "EMAIL") {
+        const transport = nodemailer.createTransport({
+          host: process.env.SMTP_HOST,
+          port: Number(process.env.SMTP_PORT ?? 587),
+          secure: process.env.SMTP_SECURE === "true",
+          auth: process.env.SMTP_USER ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASSWORD } : undefined
+        });
+        await transport.sendMail({ from: process.env.SMTP_FROM ?? process.env.SMTP_USER, to: target, subject: "[NEXORA] 비밀번호 재설정 인증번호", text: `인증번호는 ${code}입니다. 10분 이내에 입력하십시오.` });
+      } else {
+        const response = await fetch(process.env.SMS_PROVIDER_URL!, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${process.env.SMS_API_TOKEN}` },
+          body: JSON.stringify({ to: target, from: process.env.SMS_SENDER, message: `[NEXORA] 비밀번호 재설정 인증번호: ${code} (10분 이내 입력)` }),
+          signal: AbortSignal.timeout(10_000)
+        });
+        if (!response.ok) throw new Error(`SMS provider returned ${response.status}`);
+      }
+    } catch {
+      await this.db.verificationChallenge.delete({ where: { id: challenge.id } });
+      return generic();
+    }
+    return generic(String(challenge.id));
+  }
+
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @Post("auth/recovery/verify") async verifyRecovery(@Body() b: any) {
+    if (String(process.env.OTP_PEPPER ?? "").length < 32) throw new ServiceUnavailableException("OTP_PEPPER 보안 키가 설정되지 않았습니다.");
+    if (!/^\d{1,19}$/.test(String(b.challengeId ?? "")) || !/^\d{6}$/.test(String(b.code ?? ""))) throw new BadRequestException("인증번호를 확인하십시오.");
+    const challengeId = BigInt(b.challengeId);
+    if (challengeId > 9223372036854775807n) throw new BadRequestException("인증번호를 확인하십시오.");
+    const challenge = await this.db.verificationChallenge.findUnique({ where: { id: challengeId } });
+    if (!challenge || challenge.consumedAt || challenge.expiresAt <= new Date() || challenge.attempts >= 5) throw new BadRequestException("인증번호가 만료되었거나 사용할 수 없습니다.");
+    const expected = Buffer.from(challenge.codeHash, "hex");
+    const actual = Buffer.from(this.otpHash(challenge.userId, String(b.code)), "hex");
+    if (!timingSafeEqual(expected, actual)) {
+      const attempts = await this.db.verificationChallenge.update({ where: { id: challenge.id }, data: { attempts: { increment: 1 } } });
+      if (attempts.attempts >= 5) await this.db.verificationChallenge.update({ where: { id: challenge.id }, data: { consumedAt: new Date() } });
+      throw new BadRequestException("인증번호가 올바르지 않습니다.");
+    }
+    const token = randomBytes(32).toString("hex");
+    await this.db.$transaction(async tx => {
+      const consumed = await tx.verificationChallenge.updateMany({ where: { id: challenge.id, consumedAt: null, attempts: { lt: 5 } }, data: { consumedAt: new Date() } });
+      if (consumed.count !== 1) throw new BadRequestException("인증번호가 이미 사용되었습니다.");
+      await tx.passwordResetToken.create({ data: { userId: challenge.userId, tokenHash: this.hash(token), expiresAt: new Date(Date.now() + 15 * 60_000) } });
+    });
+    return { ok: true, resetToken: token, expiresInSeconds: 900 };
+  }
+
+  @Post("auth/recovery/reset") async resetPassword(@Body() b: any, @Req() req: Request) {
+    if (!/^[a-f0-9]{64}$/i.test(String(b.resetToken ?? "")) || String(b.password ?? "").length < 12 || String(b.password).length > 256) throw new BadRequestException("재설정 토큰과 12~256자 새 비밀번호가 필요합니다.");
+    const tokenHash = this.hash(String(b.resetToken));
+    const reset = await this.db.passwordResetToken.findUnique({ where: { tokenHash }, include: { user: true } });
+    if (!reset || reset.consumedAt || reset.expiresAt <= new Date() || reset.user.status !== "APPROVED") throw new BadRequestException("재설정 토큰이 만료되었거나 사용할 수 없습니다.");
+    await this.db.$transaction(async tx => {
+      const used = await tx.passwordResetToken.updateMany({ where: { id: reset.id, consumedAt: null }, data: { consumedAt: new Date() } });
+      if (used.count !== 1) throw new BadRequestException("재설정 토큰이 이미 사용되었습니다.");
+      await tx.user.update({ where: { id: reset.userId }, data: { passwordHash: this.password(String(b.password)), failedLoginAttempts: 0, lockedAt: null } });
+      await tx.session.deleteMany({ where: { userId: reset.userId } });
+    });
+    await this.fallback.removeUserSessions(String(reset.userId)).catch(() => undefined);
+    await this.db.auditLog.create({ data: { action: "PASSWORD_RESET", targetType: "account", targetId: String(reset.userId), ipAddress: req.ip } });
+    return { ok: true, message: "비밀번호가 변경되었습니다. 새 비밀번호로 로그인하십시오." };
+  }
+
+  private async withdrawAccount(userId: bigint) {
+    const user = await this.db.user.findUnique({ where: { id: userId }, include: { roles: { include: { role: true } } } });
+    if (!user) throw new NotFoundException("회원을 찾을 수 없습니다.");
+    if (user.roles.some(x => x.role.code === "SERVER_ADMIN")) throw new ForbiddenException("서버 관리자 계정은 이 절차로 탈퇴할 수 없습니다.");
+    await this.db.$transaction(async tx => {
+      await tx.session.deleteMany({ where: { userId } });
+      await tx.verificationChallenge.deleteMany({ where: { userId } });
+      await tx.passwordResetToken.deleteMany({ where: { userId } });
+      await tx.user.update({ where: { id: userId }, data: {
+        status: "WITHDRAWN", withdrawnAt: new Date(), passwordHash: this.password(randomBytes(48).toString("hex")),
+        failedLoginAttempts: 0, lockedAt: null
+      }});
+    });
+    await this.fallback.removeUserSessions(String(userId)).catch(() => undefined);
+  }
+
+  @Delete("auth/account") async withdrawMyAccount(@Body() b: any, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    const a = await this.actor(req);
+    const user = await this.db.user.findUnique({ where: { id: a.id } });
+    if (!user || String(b.password ?? "").length > 256 || !this.verifyPassword(String(b.password ?? ""), user.passwordHash)) throw new UnauthorizedException("현재 비밀번호가 올바르지 않습니다.");
+    await this.withdrawAccount(a.id);
+    await this.db.auditLog.create({ data: { actorUserId: a.id, action: "ACCOUNT_WITHDRAW", targetType: "user", targetId: String(a.id), ipAddress: req.ip } });
+    res.setHeader("Set-Cookie", "ecp_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0");
+    return { ok: true, message: "탈퇴 처리되었습니다. 작성한 업무 기록은 기존 작성자 표시를 유지합니다." };
+  }
+
+  @Post("offline/outbox") async enqueueOffline(@Body() b: any, @Req() req: Request) {
+    const token = this.cookie(req);
+    if (!token) throw new UnauthorizedException("오프라인 작업을 보관할 로그인 세션이 없습니다.");
+    const cached = await this.fallback.getSession(token);
+    const now = Date.now();
+    if (!cached || Date.parse(cached.expiresAt) <= now || Date.parse(cached.idleExpiresAt) <= now || cached.actor.status !== "APPROVED") {
+      throw new UnauthorizedException("오프라인 세션이 만료되었습니다. 온라인 상태에서 다시 로그인하십시오.");
+    }
+    const method = String(b.method ?? "").toUpperCase();
+    const path = String(b.path ?? "");
+    const allowed = method === "POST" && (path === "/api/memos" || path === "/api/calendar");
+    if (!allowed) throw new ForbiddenException("현재 JSON 오프라인 모드에서는 메모·일정 생성만 보관할 수 있습니다.");
+    if (!b.body || typeof b.body !== "object" || Array.isArray(b.body) || JSON.stringify(b.body).length > 256_000) {
+      throw new BadRequestException("오프라인 요청 본문이 올바르지 않거나 너무 큽니다.");
+    }
+    if (!/^[a-zA-Z0-9._:-]{8,128}$/.test(String(b.idempotencyKey ?? ""))) throw new BadRequestException("동기화 키가 올바르지 않습니다.");
+    const saved = await this.fallback.enqueue({
+      idempotencyKey: String(b.idempotencyKey),
+      userId: cached.actor.id,
+      token: cached.token,
+      path,
+      method: "POST",
+      body: b.body
+    });
+    return { ok: true, queued: true, storage: "server-json", ...saved };
+  }
+
   @Post("auth/logout") async logout(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
     const token = this.cookie(req);
-    const s = token ? await this.db.session.findUnique({ where: { tokenHash: this.hash(token) } }) : null;
-    if (s) { await this.db.session.delete({ where: { id: s.id } }); await this.db.auditLog.create({ data: { actorUserId: s.userId, action: "LOGOUT", targetType: "user", targetId: String(s.userId), ipAddress: req.ip } }); }
+    if (token) {
+      try {
+        if (await this.db.databaseAvailable()) {
+          const s = await this.db.session.findUnique({ where: { tokenHash: this.hash(token) } });
+          if (s) { await this.db.session.delete({ where: { id: s.id } }); await this.db.auditLog.create({ data: { actorUserId: s.userId, action: "LOGOUT", targetType: "user", targetId: String(s.userId), ipAddress: req.ip } }); }
+        }
+      } finally { await this.fallback.removeSession(token).catch(() => undefined); }
+    }
     res.setHeader("Set-Cookie", "ecp_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0");
     return { ok: true };
   }
   @Get("auth/me") async me(@Req() req: Request) {
     const a = await this.actor(req);
-    return { ...a, unreadNotifications: await this.db.notification.count({ where: { userId: a.id, readAt: null } }) };
+    let unreadNotifications: number | null = null;
+    if (await this.db.databaseAvailable()) unreadNotifications = await this.db.notification.count({ where: { userId: a.id, readAt: null } }).catch(() => null);
+    return { ...a, unreadNotifications };
   }
 
   @Get("users") async users(@Req() req: Request) {
@@ -129,8 +348,10 @@ export class PlatformController {
   @Put("users/me/profile") async updateMyProfile(@Body() b: any, @Req() req: Request) {
     const a = await this.actor(req);
     const before = await this.db.user.findUnique({ where: { id: a.id } });
-    const row = await this.db.user.update({ where: { id: a.id }, data: { displayName: b.displayName ?? undefined, email: b.email ?? undefined, phone: b.phone ?? undefined } });
-    await this.audit(req, a, "PROFILE_UPDATE", "user", String(a.id), before ? { displayName: before.displayName, email: before.email } : null, { displayName: row.displayName, email: row.email });
+    if ((b.email !== undefined && b.email !== before?.email) || (b.phone !== undefined && b.phone !== before?.phone)) throw new BadRequestException("연락처 변경은 별도의 이메일·휴대전화 본인인증 절차가 필요합니다.");
+    if (b.displayName !== undefined && b.displayName !== before?.displayName && await this.hasAuthoredContent(a.id)) throw new BadRequestException("기존 업무 기록의 작성자 표시를 보존하기 위해 콘텐츠 작성 후 표시 이름은 변경할 수 없습니다.");
+    const row = await this.db.user.update({ where: { id: a.id }, data: { displayName: b.displayName ?? undefined } });
+    await this.audit(req, a, "PROFILE_UPDATE", "user", String(a.id), before ? { displayName: before.displayName } : null, { displayName: row.displayName });
     return { id: row.id, username: row.username, displayName: row.displayName, email: row.email, phone: row.phone };
   }
   @Put("users/:id/profile") async updateUserProfile(@Param("id") id: string, @Body() b: any, @Req() req: Request) {
@@ -138,7 +359,9 @@ export class PlatformController {
     const before = await this.db.user.findUnique({ where: { id: BigInt(id) }, include: { roles: { include: { role: true } } } });
     if (!before) throw new NotFoundException("회원을 찾을 수 없습니다.");
     if (before.roles.some(x => x.role.code === "SERVER_ADMIN")) throw new ForbiddenException("서버 관리자 계정은 기업 관리자가 변경할 수 없습니다.");
-    const row = await this.db.user.update({ where: { id: BigInt(id) }, data: { displayName: b.displayName ?? undefined, email: b.email ?? undefined, phone: b.phone ?? undefined } });
+    if ((b.email !== undefined && b.email !== before.email) || (b.phone !== undefined && b.phone !== before.phone)) throw new BadRequestException("연락처 변경은 회원 본인인증 절차를 거쳐야 합니다.");
+    if (b.displayName !== undefined && b.displayName !== before.displayName && await this.hasAuthoredContent(BigInt(id))) throw new BadRequestException("기존 업무 기록의 작성자 표시를 보존하기 위해 콘텐츠 작성 후 표시 이름은 변경할 수 없습니다.");
+    const row = await this.db.user.update({ where: { id: BigInt(id) }, data: { displayName: b.displayName ?? undefined } });
     await this.audit(req, a, "USER_PROFILE_UPDATE", "user", id, { displayName: before.displayName, email: before.email }, { displayName: row.displayName, email: row.email });
     return row;
   }
@@ -148,9 +371,18 @@ export class PlatformController {
     const before = await this.db.user.findUnique({ where: { id: BigInt(id) }, include: { roles: { include: { role: true } } } });
     if (!before) throw new NotFoundException("회원을 찾을 수 없습니다.");
     if (before.roles.some(x => x.role.code === "SERVER_ADMIN")) throw new ForbiddenException("서버 관리자 계정은 기업 관리자가 변경할 수 없습니다.");
-    const updated = await this.db.user.update({ where: { id: BigInt(id) }, data: { status: b.status } });
-    await this.audit(req, a, "USER_STATUS_CHANGE", "user", id, { status: before.status }, { status: updated.status });
-    await this.notify(updated.id, "MEMBERSHIP", "회원 상태 변경", `계정 상태가 ${updated.status}로 변경되었습니다.`, "user", id);
+    if (before.status === "WITHDRAWN") throw new ForbiddenException("이미 탈퇴 처리된 계정입니다. 별도 재가입이 필요합니다.");
+    if (b.status === "WITHDRAWN") await this.withdrawAccount(BigInt(id));
+    else {
+      await this.db.user.update({ where: { id: BigInt(id) }, data: { status: b.status } });
+      if (b.status === "SUSPENDED" || b.status === "REJECTED") {
+        await this.db.session.deleteMany({ where: { userId: BigInt(id) } });
+        await this.fallback.removeUserSessions(id).catch(() => undefined);
+      }
+    }
+    const updated = await this.db.user.findUnique({ where: { id: BigInt(id) } });
+    await this.audit(req, a, "USER_STATUS_CHANGE", "user", id, { status: before.status }, { status: updated?.status });
+    if (updated && updated.status !== "WITHDRAWN") await this.notify(updated.id, "MEMBERSHIP", "회원 상태 변경", `계정 상태가 ${updated.status}로 변경되었습니다.`, "user", id);
     return updated;
   }
   @Put("users/:id/organization") async assignUser(@Param("id") id: string, @Body() b: any, @Req() req: Request) {
@@ -594,6 +826,11 @@ export class PlatformController {
     const a = await this.actor(req); this.allow(a, "SERVER_ADMIN");
     return this.db.systemErrorLog.findMany({ orderBy: { createdAt: "desc" }, take: 500 });
   }
+  @Get("admin/json-outbox") async jsonOutbox(@Req() req: Request) {
+    const a = await this.actor(req); this.allow(a, "SERVER_ADMIN");
+    return this.fallback.adminSnapshot();
+  }
+
   @Get("admin/metrics") async metrics(@Req() req: Request) {
     const a = await this.actor(req); this.allow(a, "SERVER_ADMIN");
     const [users, pendingUsers, memos, approvals, messages, files, logs, stored, backups, errors] = await Promise.all([

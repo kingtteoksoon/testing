@@ -41,6 +41,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - name: Validate Compose configuration
         working-directory: enterprise-collaboration-platform
         run: docker compose config
@@ -63,5 +66,42 @@ jobs:
           BOOTSTRAP_ADMIN_PASSWORD: ci-admin-password-at-least-14
           BOOTSTRAP_SERVER_ADMIN_USERNAME: ci-server
           BOOTSTRAP_SERVER_ADMIN_PASSWORD: ci-server-password-at-least-14
+          WEB_ORIGIN: http://localhost:3000,http://localhost
+          NEXT_PUBLIC_API_URL: http://localhost:4000
+      - name: Verify security and JSON recovery end-to-end
+        working-directory: enterprise-collaboration-platform
+        run: |
+          trap 'docker compose logs api mysql || true; docker compose down -v || true' EXIT
+          docker compose up -d --no-deps api
+          response=""
+          for attempt in $(seq 1 45); do
+            response="$(curl -fsS http://127.0.0.1:4000/api/health || true)"
+            if echo "$response" | grep -q '"database":"disconnected"'; then break; fi
+            sleep 2
+          done
+          echo "$response"
+          echo "$response" | grep -q '"database":"disconnected"'
+          docker compose up -d mysql
+          response=""
+          for attempt in $(seq 1 60); do
+            response="$(curl -fsS http://127.0.0.1:4000/api/health || true)"
+            if echo "$response" | grep -q '"database":"connected"'; then break; fi
+            sleep 3
+          done
+          echo "$response"
+          echo "$response" | grep -q '"database":"connected"'
+          node scripts/security-smoke.mjs
+        env:
+          MYSQL_ROOT_PASSWORD: ci-root-password
+          MYSQL_PASSWORD: ci-app-password
+          BOOTSTRAP_ADMIN_USERNAME: ci-admin
+          BOOTSTRAP_ADMIN_PASSWORD: ci-admin-password-at-least-14
+          BOOTSTRAP_SERVER_ADMIN_USERNAME: ci-server
+          BOOTSTRAP_SERVER_ADMIN_PASSWORD: ci-server-password-at-least-14
+          JSON_FALLBACK_ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+          OTP_PEPPER: ci-otp-pepper-0123456789abcdef-0123456789abcdef
+          SMS_PROVIDER_URL: http://host.docker.internal:4500/sms
+          SMS_API_TOKEN: ci-sms-token
+          SMS_SENDER: 01000000000
           WEB_ORIGIN: http://localhost:3000,http://localhost
           NEXT_PUBLIC_API_URL: http://localhost:4000

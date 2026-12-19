@@ -24,7 +24,8 @@
     "db:push": "npm run db:push --workspace ecp-api",
     "db:migrate": "npm run prisma:migrate --workspace ecp-api",
     "db:deploy": "npm run prisma:deploy --workspace ecp-api",
-    "db:seed": "npm run prisma:seed --workspace ecp-api"
+    "db:seed": "npm run prisma:seed --workspace ecp-api",
+    "test:security-smoke": "node scripts/security-smoke.mjs"
   },
   "devDependencies": {
     "concurrently": "^9.2.1"
