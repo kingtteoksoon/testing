@@ -1,15 +1,18 @@
 import "reflect-metadata";
-import dotenv from "dotenv";
-dotenv.config({ path: process.env.ENV_FILE ?? "../../.env" });
+import { config as loadEnv } from "dotenv";
+loadEnv({ path: process.env.ENV_FILE ?? "../../.env" });
 import { NestFactory } from "@nestjs/core";
 import { ValidationPipe } from "@nestjs/common";
-import helmet from "helmet";
+const helmet: (options?: any) => any = require("helmet");
+import { json, urlencoded } from "express";
 import { AppModule } from "./app.module";
 
 (BigInt.prototype as any).toJSON = function () { return this.toString(); };
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule, { bodyParser: true });
+  const app = await NestFactory.create(AppModule, { bodyParser: false });
+  app.use(json({ limit: "1mb" }));
+  app.use(urlencoded({ extended: true, limit: "1mb" }));
   app.getHttpAdapter().getInstance().set("trust proxy", 1);
   app.use(helmet());
   app.setGlobalPrefix("");
@@ -18,7 +21,7 @@ async function bootstrap() {
     origin: (origin, callback) => { if (!origin || allowedOrigins.includes(origin)) callback(null, true); else callback(new Error("Origin not allowed")); },
     credentials: true,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "Authorization"],
+    allowedHeaders: ["Content-Type", "Authorization", "Idempotency-Key"],
   });
   app.useGlobalPipes(new ValidationPipe({ whitelist: false, transform: true }));
   app.enableShutdownHooks();
