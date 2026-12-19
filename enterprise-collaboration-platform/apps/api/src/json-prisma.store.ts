@@ -98,8 +98,9 @@ export class JsonPrismaStore {
   }
   private async loadKey() {
     const env=process.env.JSON_FALLBACK_ENCRYPTION_KEY??"";
+    if(env&&!/^[a-f0-9]{64}$/i.test(env))throw new Error("JSON_FALLBACK_ENCRYPTION_KEY must be exactly 64 hexadecimal characters.");
     if(/^[a-f0-9]{64}$/i.test(env)) return Buffer.from(env,"hex");
-    try { const key=await readFile(this.keyFile); if(key.length===32)return key; } catch {}
+    try { const key=await readFile(this.keyFile); if(key.length===32)return key; throw new Error("Stored JSON database key has an invalid length."); } catch(e:any) { if(e?.code!=="ENOENT")throw e; }
     const key=randomBytes(32);
     const h=await open(this.keyFile,"wx",0o600);
     try { await h.writeFile(key); await h.sync(); } finally { await h.close(); }
@@ -378,7 +379,6 @@ export class JsonPrismaStore {
     const fs=await import("node:fs/promises");
     await fs.unlink(this.file).catch((e:any)=>{if(e?.code!=="ENOENT")throw e;});
     await fs.unlink(this.keyFile).catch((e:any)=>{if(e?.code!=="ENOENT")throw e;});
-    await fs.unlink(join(process.env.STORAGE_DIR??"./storage","json-fallback","state.enc")).catch((e:any)=>{if(e?.code!=="ENOENT")throw e;});
     this.state={version:1,tables:Object.fromEntries(models.map(m=>[m,[]])),sequences:{}};this.keyCache=null;this.ready=false;
   }
 }

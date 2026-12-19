@@ -3,7 +3,7 @@ import { PrismaClient } from "@prisma/client";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { randomBytes, scryptSync } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { existsSync, statSync } from "node:fs";
 import { JsonPrismaStore } from "./json-prisma.store";
@@ -132,7 +132,9 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     const finalCounts=await this.sqlCounts(client);
     for(const [model,count] of Object.entries(jsonCounts))if((finalCounts[model]??0)<count)throw new Error("Post-seed migration verification failed for "+model);
     await mkdir(join(process.env.STORAGE_DIR??"./storage"),{recursive:true});
-    await writeFile(this.migrationMarker,JSON.stringify({version:1,counts:finalCounts,completedAt:new Date().toISOString()}),{mode:0o600});
+    const markerTemp=this.migrationMarker+"."+randomBytes(8).toString("hex")+".tmp";
+    await writeFile(markerTemp,JSON.stringify({version:1,counts:finalCounts,completedAt:new Date().toISOString()}),{mode:0o600});
+    await rename(markerTemp,this.migrationMarker);
     await this.json.deleteDatabaseAfterMigration();
   }
   private async readMigrationMarker():Promise<Record<string,number>|null> {
