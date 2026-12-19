@@ -11,8 +11,9 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   private retryTimer: ReturnType<typeof setInterval> | null = null;
   private connecting = false;
 
-  async onModuleInit() {
-    await this.connectSafely();
+  onModuleInit() {
+    // Do not block Nest startup on a database connection attempt.
+    void this.connectSafely();
     this.retryTimer = setInterval(() => { void this.connectSafely(); }, 5000);
     this.retryTimer.unref?.();
   }

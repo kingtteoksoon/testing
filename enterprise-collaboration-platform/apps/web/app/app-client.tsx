@@ -8,6 +8,7 @@ const OFFLINE_QUEUE_KEY = "ecp:json:v1:outbox";
 const OFFLINE_CONFLICT_KEY = "ecp:json:v1:conflicts";
 const OFFLINE_USER_KEY = "ecp:json:v1:last-user";
 const AUTH_PATH = (path:string) => path.startsWith("/api/auth/");
+let offlineSyncInProgress = false;
 type Row = Record<string, any>;
 const date = (v: any) => v ? new Date(v).toLocaleString("ko-KR", { dateStyle: "short", timeStyle: "short" }) : "-";
 const errText = (e: any) => e?.message ?? "요청을 처리하지 못했습니다.";
@@ -48,6 +49,9 @@ export default function AppClient() {
     const saveQueue=(items:Row[])=>{localStorage.setItem(queueKey,JSON.stringify(items));setQueuedCount(items.length);};
     const request=(url:string, options:RequestInit={})=>fetch(url,{...options,credentials:"include",headers:{...(options.body instanceof FormData?{}:{"Content-Type":"application/json"}),...(options.headers??{})}});
     const syncQueue=async()=>{
+      if(offlineSyncInProgress)return;
+      offlineSyncInProgress=true;
+      try{
       const items=readQueue();
       if(!identity?.id){setStorageMode("sql");return;}
       if(!items.length){setStorageMode("sql");return;}
@@ -55,8 +59,8 @@ export default function AppClient() {
       for(let index=0;index<items.length;index++){
         const item=items[index];
         try{
-          const response=await request(API+item.path,{method:item.method,body:item.body});
-          if(response.status===400||response.status===404||response.status===409||response.status===422){
+          const response=await request(API+item.path,{method:item.method,body:item.body,headers:{"Idempotency-Key":item.id}});
+          if(response.status===403||response.status===400||response.status===404||response.status===409||response.status===422||response.status>=500){
             const body=await response.json().catch(()=>({}));
             let conflicts:Row[]=[];try{conflicts=JSON.parse(localStorage.getItem(conflictKey)??"[]");}catch{}
             conflicts.push({...item,status:response.status,error:body.message??"동기화 충돌",failedAt:new Date().toISOString()});
@@ -68,6 +72,7 @@ export default function AppClient() {
         }catch{setStorageMode("json");return;}
       }
       setStorageMode("sql");
+      } finally { offlineSyncInProgress=false; }
     };
     try{
       const res=await request(API+path,init);
@@ -166,7 +171,7 @@ export default function AppClient() {
       <nav>{nav.map(n=><button key={n} className={section===n?"navActive":""} onClick={()=>{setSection(n);setForm({});setActiveRoom("");}}><i>{({"대시보드":"▦","메모":"▤","전자결재":"✓","채팅":"◌","캘린더":"▦","조직도":"⌘","통합 검색":"⌕","알림":"♢","회원 관리":"♙","조직 관리":"▥","서버 관리":"⚙"} as any)[n]}</i>{n}</button>)}</nav>
       <div className="sideUser"><div className="avatar">{user.displayName?.slice(0,1)}</div><div><b>{user.displayName}</b><small>{roles.join(" · ")}</small></div><button onClick={logout}>↗</button></div>
     </aside>
-    <section className="mainArea"><header className="topbar"><div><span className="crumb">워크스페이스</span><b> / {section}</b></div><div className="topRight"><span className={"syncPill "+(storageMode==="sql"?"syncSql":storageMode==="syncing"?"syncing":"syncJson")}>{storageMode==="sql"?"SQL 연결":storageMode==="syncing"?"동기화 중":"JSON 오프라인"}{queuedCount>0?" · 대기 "+queuedCount:""}{conflictCount>0?" · 충돌 "+conflictCount:""}</span>{conflictCount>0&&<button className="subtle" onClick={()=>{const blob=new Blob([localStorage.getItem(OFFLINE_CONFLICT_KEY+":"+user?.id)??"[]"],{type:"application/json"});const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download="ecp-offline-conflicts.json";a.click();URL.revokeObjectURL(url);}}>충돌 내보내기</button>}<form onSubmit={e=>{e.preventDefault();setSection("통합 검색");}}><input placeholder="전체 검색" value={query} onChange={e=>setQuery(e.target.value)}/><button>⌕</button></form><button className="iconButton" onClick={()=>setSection("알림")}>♢</button><div className="avatar smallAvatar">{user.displayName?.slice(0,1)}</div></div></header>
+    <section className="mainArea"><header className="topbar"><div><span className="crumb">워크스페이스</span><b> / {section}</b></div><div className="topRight"><span className={"syncPill "+(storageMode==="sql"?"syncSql":storageMode==="syncing"?"syncing":"syncJson")}>{storageMode==="sql"?"SQL 연결":storageMode==="syncing"?"동기화 중":"JSON 오프라인"}{queuedCount>0?" · 대기 "+queuedCount:""}{conflictCount>0?" · 충돌 "+conflictCount:""}</span>{queuedCount>0&&<button className="subtle" onClick={()=>{const blob=new Blob([localStorage.getItem(OFFLINE_QUEUE_KEY+":"+user?.id)??"[]"],{type:"application/json"});const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download="ecp-offline-outbox.json";a.click();URL.revokeObjectURL(url);}}>대기 작업 내보내기</button>}{conflictCount>0&&<button className="subtle" onClick={()=>{const blob=new Blob([localStorage.getItem(OFFLINE_CONFLICT_KEY+":"+user?.id)??"[]"],{type:"application/json"});const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download="ecp-offline-conflicts.json";a.click();URL.revokeObjectURL(url);}}>충돌 내보내기</button>}<form onSubmit={e=>{e.preventDefault();setSection("통합 검색");}}><input placeholder="전체 검색" value={query} onChange={e=>setQuery(e.target.value)}/><button>⌕</button></form><button className="iconButton" onClick={()=>setSection("알림")}>♢</button><div className="avatar smallAvatar">{user.displayName?.slice(0,1)}</div></div></header>
       <div className="content">
         {section==="대시보드"&&<Dashboard api={api} setSection={setSection} flash={flash}/>}
         {section==="메모"&&<><div className="heading"><div><p className="eyebrow">WORK COMMUNICATION</p><h1>업무 메모</h1><p>업무 내용을 작성하고 필요한 구성원에게 전달합니다.</p></div></div>

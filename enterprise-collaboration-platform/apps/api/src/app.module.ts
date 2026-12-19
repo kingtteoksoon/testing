@@ -7,6 +7,7 @@ import { PlatformController } from "./platform.controller";
 import { HealthController } from "./health.controller";
 import { ChatGateway } from "./chat.gateway";
 import { AuditInterceptor } from "./audit.interceptor";
+import { IdempotencyInterceptor } from "./idempotency.interceptor";
 import { CalendarReminderService } from "./calendar-reminder.service";
 import { BackupService } from "./backup.service";
 import { SessionCleanupService } from "./session-cleanup.service";
@@ -14,6 +15,6 @@ import { SessionCleanupService } from "./session-cleanup.service";
 @Module({
   imports: [ScheduleModule.forRoot(), ThrottlerModule.forRoot([{ ttl: 60_000, limit: 120 }])],
   controllers: [HealthController, PlatformController],
-  providers: [PrismaService, ChatGateway, CalendarReminderService, BackupService, SessionCleanupService, { provide: APP_GUARD, useClass: ThrottlerGuard }, { provide: APP_INTERCEPTOR, useClass: AuditInterceptor }],
+  providers: [PrismaService, ChatGateway, CalendarReminderService, BackupService, SessionCleanupService, { provide: APP_GUARD, useClass: ThrottlerGuard }, { provide: APP_INTERCEPTOR, useClass: IdempotencyInterceptor }, { provide: APP_INTERCEPTOR, useClass: AuditInterceptor }],
 })
 export class AppModule {}
