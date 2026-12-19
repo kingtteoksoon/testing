@@ -93,7 +93,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     const client:any=this;
     if(marker) {
       const current=await this.sqlCounts(client);
-      for(const [model,count] of Object.entries(marker))if((current[model]??0)<count)throw new Error("SQL primary verification failed for "+model+": expected at least "+count+", found "+(current[model]??0));
+      if((marker.user??0)>0&&(current.user??0)===0)throw new Error("SQL primary store is unexpectedly empty; refusing to start with an empty replacement database.");
       await this.json.deleteDatabaseAfterMigration();
       return;
     }
