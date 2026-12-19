@@ -1,6 +1,6 @@
-# Enterprise Collaboration Platform
+# NEXORA — Enterprise Collaboration Platform
 
-기업 및 팀 구성원을 위한 웹 기반 협업 플랫폼입니다. Next.js 웹 클라이언트, NestJS API, MySQL 데이터베이스로 구성됩니다.
+**NEXORA**는 기업 및 팀 구성원을 위한 통합 협업 플랫폼입니다. Next.js 웹 클라이언트, NestJS API, MySQL 데이터베이스를 기반으로 게시물·메모·전자결재·채팅·일정·파일·조직을 하나의 공간에서 관리합니다.
 
 ## 구현 기능
 
@@ -120,3 +120,13 @@ GitHub Actions에서 다음을 자동 검사합니다.
 - **저장 위치와 범위:** 이 1차 구현의 JSON은 서버의 공용 파일이 아니라 각 브라우저 프로필의 Local Storage에 저장됩니다. 브라우저 데이터 삭제·기기 변경 시 미동기화 항목이 사라질 수 있으며, 브라우저 저장소는 암호화되지 않으므로 공용 PC에서는 사용하지 않아야 합니다. 용량 한계도 있습니다.
 - **동기화 보장 수준:** 현재는 순차 재전송(at-least-once) 방식입니다. 서버가 변경을 처리한 직후 응답이 유실되면 같은 요청이 재전송되어 중복 처리될 가능성이 있습니다. 서버 측 멱등성 키와 트랜잭션 결합이 추가되기 전에는 금전·결재 등 중복 실행이 치명적인 업무의 운영용 오프라인 모드로 간주하면 안 됩니다.
 - 다음 단계에서 IndexedDB, 암호화 가능한 로컬 저장 전략, 서버 측 영속 Outbox, 멱등성 키/처리 결과 테이블, 충돌 병합 UI, 파일 및 채팅 동기화를 추가해야 합니다.
+
+
+## 프로젝트 브랜드
+
+- 서비스명: **NEXORA**
+- 제품 설명: Enterprise Collaboration Platform
+- 슬로건: Everything Connected, Work Together.
+- 저장소 내 애플리케이션 디렉터리: `enterprise-collaboration-platform/`
+
+> 현재 저장소의 구현 및 실행 안내는 아래 항목을 기준으로 합니다. 기존 Docker Compose 설정은 개발 편의용 선택 구성입니다. Docker 없이 실행하려면 로컬 Node.js와 MySQL을 별도로 준비하고, API와 웹을 각각 직접 실행해야 합니다. JSON 오프라인 기능은 현재 브라우저 Local Storage 기반의 제한적 캐시·Outbox이며, 서버 측 JSON 데이터베이스 대체 기능으로 오인해서는 안 됩니다.
