@@ -138,6 +138,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
       this.logger.warn("MySQL unavailable or migration was blocked; using the preserved JSON database. "+this.startupError);
     }
   }
+  getJsonStore(){return this.json;}
   storageStatus(){return {mode:this.mode,connected:this.mode==="mysql"&&this.connected,startupError:this.startupError};}
   storageReady(){return this.mode==="json"||this.connected;}
   isJsonMode(){return this.mode==="json";}
