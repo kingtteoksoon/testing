@@ -28,7 +28,7 @@ API 시작 시 `DATA_STORE`를 읽습니다. 기본값 `auto`는 MySQL 연결을
 5. 동일 기본키의 레코드는 필드 값이 같은 경우에만 중복 이전을 생략합니다. 다른 값 또는 고유키 충돌은 오류로 처리합니다.
 6. 누락된 JSON 레코드를 모델 의존 순서에 따라 하나의 SQL 트랜잭션으로 반영합니다.
 7. 모델별 레코드 수를 검증하고 기본 양식·초기 계정을 반영합니다.
-8. `STORAGE_DIR/sql-primary.marker`를 기록한 뒤 활성 JSON DB 및 이전용 세션 캐시 파일을 삭제합니다.
+8. `STORAGE_DIR/sql-primary.marker`를 기록한 뒤 활성 JSON DB와 해당 암호화 키 파일을 삭제합니다. 별도 `json-fallback/state.enc`에 남아 있는 미동기화 Outbox는 삭제하지 않고 SQL 복구 후 재생할 수 있도록 보존합니다.
 9. MySQL 모드로 API를 시작합니다.
 
 SQL 반영 또는 검증에 실패하면 트랜잭션을 롤백하고 JSON 원본을 유지합니다. 기존 SQL과 JSON에 서로 다른 레코드가 같은 고유키를 사용하면 자동 병합하지 않습니다.
