@@ -1,7 +1,7 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { Cron } from "@nestjs/schedule";
 import { spawn } from "child_process";
-import { mkdirSync, statSync, createWriteStream, createReadStream, existsSync } from "fs";
+import { mkdirSync, statSync, createWriteStream, createReadStream, existsSync, chmodSync } from "fs";
 import { join } from "path";
 import { randomBytes } from "crypto";
 import { promisify } from "node:util";
@@ -67,11 +67,12 @@ export class BackupService {
     try {
       const storage=process.env.STORAGE_DIR??"storage";
       const directory=join(storage,"backups");
-      mkdirSync(directory,{recursive:true});
+      mkdirSync(directory,{recursive:true,mode:0o700});
       for(const name of ["json-database","memos","chats","json-fallback"])mkdirSync(join(storage,name),{recursive:true});
       const filename=`ecp-json-${new Date().toISOString().replace(/[:.]/g,"-")}-${randomBytes(3).toString("hex")}.tar.gz`;
       const path=join(directory,filename);
       await this.runProcess("tar",["-czf",path,"-C",storage,"json-database","memos","chats","json-fallback"]);
+      chmodSync(path,0o600);
       const size=BigInt(statSync(path).size);
       const record=await this.db.backupRecord.create({data:{filename,filePath:path,size,status:"COMPLETED"}});
       return {id:record.id,filename,size:String(size),status:"COMPLETED",storage:"json"};
