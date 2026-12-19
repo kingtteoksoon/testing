@@ -170,7 +170,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     }
   }
   getJsonStore(){return this.json;}
-  storageStatus(){return {mode:this.mode,connected:this.mode==="mysql"&&this.connected,startupError:this.startupError};}
+  storageStatus(){return {mode:this.mode,connected:this.mode==="mysql"&&this.connected,startupError:this.startupError?"MySQL initialization failed":null};}
   storageReady(){return this.mode==="json"||this.connected;}
   isJsonMode(){return this.mode==="json";}
   async databaseAvailable():Promise<boolean>{
