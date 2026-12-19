@@ -12,8 +12,12 @@ export class BackupService {
   private running = false;
   constructor(private readonly db: PrismaService) {}
   @Cron("0 0 2 * * *")
-  async scheduledBackup() { await this.run(); }
+  async scheduledBackup() {
+    if (!(await this.db.databaseAvailable())) return;
+    await this.run();
+  }
   async restore(backupId: bigint) {
+    if (!(await this.db.databaseAvailable())) throw new Error("Database restore is unavailable in JSON storage mode.");
     const backup = await this.db.backupRecord.findUnique({ where: { id: backupId } });
     if (!backup || backup.status !== "COMPLETED" || !existsSync(backup.filePath)) throw new Error("Completed backup file not found.");
     const raw = process.env.DATABASE_URL;
@@ -35,6 +39,7 @@ export class BackupService {
     return { id: backup.id, filename: backup.filename, restored: true };
   }
   async run() {
+    if (!(await this.db.databaseAvailable())) throw new Error("Database backup is unavailable in JSON storage mode.");
     if (this.running) throw new Error("A backup is already running.");
     this.running = true;
     const raw = process.env.DATABASE_URL;

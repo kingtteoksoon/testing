@@ -6,8 +6,13 @@ import { PrismaService } from "./prisma.service";
 export class CalendarReminderService {
   private readonly logger = new Logger(CalendarReminderService.name);
   constructor(private readonly db: PrismaService) {}
+
   @Cron(CronExpression.EVERY_MINUTE)
   async sendUpcomingReminders() {
+    // Calendar reminders are SQL-backed until the JSON repository is implemented.
+    // Never issue Prisma queries while the process is in JSON mode.
+    if (!(await this.db.databaseAvailable())) return;
+
     const now = new Date();
     const until = new Date(now.getTime() + 15 * 60 * 1000);
     const events = await this.db.calendarEvent.findMany({
