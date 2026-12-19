@@ -64,7 +64,7 @@ export class PlatformController {
     const token = this.cookie(req);
     if (!token) throw new UnauthorizedException("로그인이 필요합니다.");
     const available = await this.db.databaseAvailable();
-    if (!available) {
+    if (!available && !this.db.isJsonMode()) {
       const cached = await this.fallback.getSession(token);
       const now = Date.now();
       if (!cached || Date.parse(cached.expiresAt) <= now || Date.parse(cached.idleExpiresAt) <= now || cached.actor.status !== "APPROVED") {
@@ -336,7 +336,7 @@ export class PlatformController {
   @Get("auth/me") async me(@Req() req: Request) {
     const a = await this.actor(req);
     let unreadNotifications: number | null = null;
-    if (await this.db.databaseAvailable()) unreadNotifications = await this.db.notification.count({ where: { userId: a.id, readAt: null } }).catch(() => null);
+    if (this.db.storageReady()) unreadNotifications = await this.db.notification.count({ where: { userId: a.id, readAt: null } }).catch(() => null);
     return { ...a, unreadNotifications };
   }
 
@@ -841,7 +841,7 @@ export class PlatformController {
       this.db.backupRecord.count(), this.db.systemErrorLog.count()
     ]);
     const storageDirectory = process.env.STORAGE_DIR ?? "./storage";
-    return { database: "connected", users, pendingUsers, memos, approvals, messages, files, auditLogs: logs, backups, errors,
+    return { database: this.db.storageStatus().mode, users, pendingUsers, memos, approvals, messages, files, auditLogs: logs, backups, errors,
       cpuCores: cpus().length, memoryTotalBytes: totalmem(), memoryFreeBytes: freemem(), uptimeSeconds: uptime(),
       storageBytes: this.directorySize(storageDirectory), storedFileBytes: String(stored._sum.size ?? 0n), storageDirectory };
   }

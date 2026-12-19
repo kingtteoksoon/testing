@@ -9,7 +9,7 @@ export class AuditInterceptor implements NestInterceptor {
   private hash(v: string) { return createHash("sha256").update(v).digest("hex"); }
   private async write(req: any, status: number, error?: any) {
     try {
-      if (!(await this.db.databaseAvailable())) return;
+      if (!this.db.storageReady()) return;
       const cookie = String(req.headers?.cookie ?? "").split(";").map((x: string) => x.trim()).find((x: string) => x.startsWith("ecp_session="));
       const token = cookie?.slice("ecp_session=".length);
       const session = token ? await this.db.session.findUnique({ where: { tokenHash: this.hash(token) } }) : null;

@@ -318,5 +318,4 @@ export class JsonPrismaStore {
   get isReady(){return this.ready;}
   async snapshot(){return this.read(s=>structuredClone(s));}
   async clearAfterMigration(){return this.mutate(async s=>{s.tables=Object.fromEntries(models.map(m=>[m,[]]));s.sequences={};});}
-  async modelCounts(){return this.read(s=>Object.fromEntries(models.map(m=>[m,this.table(s,m).length])));}
 }

@@ -9,9 +9,7 @@ export class CalendarReminderService {
 
   @Cron(CronExpression.EVERY_MINUTE)
   async sendUpcomingReminders() {
-    // Calendar reminders are SQL-backed until the JSON repository is implemented.
-    // Never issue Prisma queries while the process is in JSON mode.
-    if (!(await this.db.databaseAvailable())) return;
+    if (!this.db.storageReady()) return;
 
     const now = new Date();
     const until = new Date(now.getTime() + 15 * 60 * 1000);

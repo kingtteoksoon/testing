@@ -10,7 +10,7 @@ export class RetentionService {
 
   @Cron("0 15 3 * * *")
   async applyRetentionPolicies() {
-    if (!(await this.db.databaseAvailable())) return;
+    if (!this.db.storageReady()) return;
     const sixMonths = new Date(); sixMonths.setMonth(sixMonths.getMonth() - 6);
     const oneYear = new Date(); oneYear.setFullYear(oneYear.getFullYear() - 1);
     try {
