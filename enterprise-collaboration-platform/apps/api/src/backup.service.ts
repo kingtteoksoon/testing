@@ -43,6 +43,7 @@ export class BackupService {
     const backup = await this.db.backupRecord.findUnique({ where: { id: backupId } });
     if (!backup || backup.status !== "COMPLETED" || !existsSync(backup.filePath)) throw new Error("Completed backup file not found.");
     if(this.db.isJsonMode())return this.restoreJson(backup);
+    if(String(backup.filename).startsWith("ecp-json-"))throw new Error("A JSON-mode backup must be restored in JSON mode, not into an active MySQL primary database.");
     const raw = process.env.DATABASE_URL;
     if (!raw) throw new Error("DATABASE_URL is missing.");
     const url = new URL(raw);
@@ -71,11 +72,17 @@ export class BackupService {
       for(const name of ["json-database","memos","chats","json-fallback"])mkdirSync(join(storage,name),{recursive:true});
       const filename=`ecp-json-${new Date().toISOString().replace(/[:.]/g,"-")}-${randomBytes(3).toString("hex")}.tar.gz`;
       const path=join(directory,filename);
-      await this.runProcess("tar",["-czf",path,"-C",storage,"json-database","memos","chats","json-fallback"]);
-      chmodSync(path,0o600);
-      const size=BigInt(statSync(path).size);
-      const record=await this.db.backupRecord.create({data:{filename,filePath:path,size,status:"COMPLETED"}});
-      return {id:record.id,filename,size:String(size),status:"COMPLETED",storage:"json"};
+      const record=await this.db.backupRecord.create({data:{filename,filePath:path,size:0n,status:"COMPLETED"}});
+      try {
+        await this.runProcess("tar",["-czf",path,"-C",storage,"json-database","memos","chats","json-fallback"]);
+        chmodSync(path,0o600);
+        const size=BigInt(statSync(path).size);
+        await this.db.backupRecord.update({where:{id:record.id},data:{size}});
+        return {id:record.id,filename,size:String(size),status:"COMPLETED",storage:"json"};
+      } catch(error:any) {
+        await this.db.backupRecord.update({where:{id:record.id},data:{status:"FAILED",error:String(error?.message??error)}});
+        throw error;
+      }
     } finally {this.running=false;}
   }
   async run() {
