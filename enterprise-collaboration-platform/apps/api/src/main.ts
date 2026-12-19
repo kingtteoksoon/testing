@@ -3,7 +3,7 @@ import { config as loadEnv } from "dotenv";
 loadEnv({ path: process.env.ENV_FILE ?? "../../.env" });
 import { NestFactory } from "@nestjs/core";
 import { ValidationPipe } from "@nestjs/common";
-import helmet = require("helmet");
+const helmet: (options?: any) => any = require("helmet");
 import { json, urlencoded } from "express";
 import { AppModule } from "./app.module";
 
