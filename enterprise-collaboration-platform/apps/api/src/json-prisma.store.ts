@@ -372,7 +372,7 @@ export class JsonPrismaStore {
     return new Proxy({}, {get:(_t,p:string)=>p==="$transaction"?(fn:any)=>self.transaction(fn):self.delegate(p)});
   }
   get isReady(){return this.ready;}
-  async reload(){this.ready=false;this.keyCache=null;await this.initialize();}
+  async reload(){await this.locked(async()=>{this.ready=false;this.keyCache=null;await this.initialize();});}
   async snapshot(){return this.read(s=>structuredClone(s));}
   async modelCounts(){return this.read(s=>Object.fromEntries(models.map(m=>[m,this.table(s,m).length])));}
   async deleteDatabaseAfterMigration(){
