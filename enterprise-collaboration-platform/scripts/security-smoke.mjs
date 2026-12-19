@@ -180,7 +180,7 @@ const retainedMemo = afterWithdrawal.payload.find(x => x.title === authoredTitle
 assert(retainedMemo && retainedMemo.author?.displayName === author.displayName, "Authored record or original author display was not preserved.");
 
 
-// Verify encrypted JSON-mode backup creation and preservation through SQL migration.
+// Verify JSON-mode backup creation, download, and restore before SQL migration.
 if (process.env.EXPECTED_STORAGE_MODE === "json" && process.env.BOOTSTRAP_SERVER_ADMIN_USERNAME && process.env.BOOTSTRAP_SERVER_ADMIN_PASSWORD) {
   const serverAdmin = await login(process.env.BOOTSTRAP_SERVER_ADMIN_USERNAME, process.env.BOOTSTRAP_SERVER_ADMIN_PASSWORD, "192.0.2.11");
   assert(serverAdmin.response.ok && serverAdmin.cookie, "Bootstrap server administrator login failed.");

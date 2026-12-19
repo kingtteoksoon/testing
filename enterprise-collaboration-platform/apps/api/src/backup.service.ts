@@ -1,4 +1,4 @@
-import { Injectable, Logger } from "@nestjs/common";
+import { BadRequestException, Injectable, Logger } from "@nestjs/common";
 import { Cron } from "@nestjs/schedule";
 import { spawn } from "child_process";
 import { mkdirSync, statSync, createWriteStream, createReadStream, existsSync, chmodSync } from "fs";
@@ -43,7 +43,7 @@ export class BackupService {
     const backup = await this.db.backupRecord.findUnique({ where: { id: backupId } });
     if (!backup || backup.status !== "COMPLETED" || !existsSync(backup.filePath)) throw new Error("Completed backup file not found.");
     if(this.db.isJsonMode())return this.restoreJson(backup);
-    if(String(backup.filename).startsWith("ecp-json-"))throw new Error("A JSON-mode backup must be restored in JSON mode, not into an active MySQL primary database.");
+    if(String(backup.filename).startsWith("ecp-json-"))throw new BadRequestException("A JSON-mode backup must be restored in JSON mode, not into an active MySQL primary database.");
     const raw = process.env.DATABASE_URL;
     if (!raw) throw new Error("DATABASE_URL is missing.");
     const url = new URL(raw);
