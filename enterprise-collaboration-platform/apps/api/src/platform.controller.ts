@@ -324,7 +324,7 @@ export class PlatformController {
     const token = this.cookie(req);
     if (token) {
       try {
-        if (await this.db.databaseAvailable()) {
+        if (this.db.storageReady()) {
           const s = await this.db.session.findUnique({ where: { tokenHash: this.hash(token) } });
           if (s) { await this.db.session.delete({ where: { id: s.id } }); await this.db.auditLog.create({ data: { actorUserId: s.userId, action: "LOGOUT", targetType: "user", targetId: String(s.userId), ipAddress: req.ip } }); }
         }

@@ -237,7 +237,6 @@ export class JsonPrismaStore {
     if(keyFields){for(const k of keyFields)if(row[k]===undefined)throw new Error(m+" composite key missing "+k);}
     else if(row[scalarIds[m]??"id"]===undefined)row[scalarIds[m]??"id"]=this.id(s,m);
     const now=new Date();
-    if("createdAt" in ({} as any)){}
     const createdAtModels=["user","session","department","team","memo","memoForward","memoOpinion","storedFile","approvalTemplate","approvalDocument","approvalHistory","chatRoom","chatMessage","calendarEvent","notification","auditLog","backupRecord","systemErrorLog","idempotencyRecord","verificationChallenge","passwordResetToken"];
     if(row.createdAt===undefined&&createdAtModels.includes(m))row.createdAt=now;
     if(row.updatedAt===undefined&&["user","memo","memoOpinion","approvalDocument","systemSetting","idempotencyRecord"].includes(m))row.updatedAt=now;
@@ -258,8 +257,11 @@ export class JsonPrismaStore {
         for(const item of items){const target=this.table(s,rel.model).find(x=>this.keyMatches(rel.model,x,item));if(!target)throw new Error("Related record not found: "+rel.model);row[rel.local]=target[rel.foreign];}
       }
     }
-    const uniqueFields:Record<string,string[]>={user:["username","email","phone"],role:["code"],session:["tokenHash"],storedFile:["storageName"],idempotencyRecord:["key"],passwordResetToken:["tokenHash"]};
-    for(const field of uniqueFields[m]??[]){if(row[field]!==null&&row[field]!==undefined&&this.table(s,m).some(x=>x[field]===row[field]))throw new Error(m+" unique constraint failed: "+field);}
+    const uniqueFields:Record<string,string[]>={user:["username","email"],role:["code"],session:["tokenHash"],storedFile:["storageName"],idempotencyRecord:["key"],passwordResetToken:["tokenHash"]};
+    const compoundUnique:Record<string,string[]>={userRole:["userId","roleId"],teamMember:["teamId","userId"],chatMember:["roomId","userId"],calendarParticipant:["eventId","userId"],memoRecipient:["memoId","userId"],approvalLine:["documentId","sequence"],calendarReminder:["eventId","userId"]};
+    const conflict=(field:string)=>{const error:any=new Error(m+" unique constraint failed: "+field);error.code="P2002";throw error;};
+    for(const field of uniqueFields[m]??[])if(row[field]!==null&&row[field]!==undefined&&this.table(s,m).some(x=>this.eq(x[field],row[field])))conflict(field);
+    const compound=compoundUnique[m];if(compound&&this.table(s,m).some(x=>compound.every(f=>this.eq(x[f],row[f]))))conflict(compound.join("_"));
     const table=this.table(s,m);table.push(row);return row;
   }
   delegate(m:string) {

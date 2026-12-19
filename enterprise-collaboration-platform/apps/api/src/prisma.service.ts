@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 import { randomBytes, scryptSync } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { existsSync, statSync } from "node:fs";
 import { JsonPrismaStore } from "./json-prisma.store";
 
 const execFileAsync = promisify(execFile);
@@ -58,6 +59,20 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     return Object.fromEntries(pairs) as Record<string,number>;
   }
   private hasRows(counts:Record<string,number>) { return Object.values(counts).some(x=>x>0); }
+  private validateStoredFiles(snapshot:any) {
+    const storage=process.env.STORAGE_DIR??"./storage";
+    const messages=new Map((snapshot.tables.chatMessage??[]).map((x:any)=>[String(x.id),x]));
+    const opinions=new Map((snapshot.tables.memoOpinion??[]).map((x:any)=>[String(x.id),x]));
+    for(const file of snapshot.tables.storedFile??[]) {
+      let directory=storage;
+      if(file.memoId)directory=join(storage,"memos",String(file.memoId));
+      else if(file.opinionId){const opinion:any=opinions.get(String(file.opinionId));if(!opinion)throw new Error("JSON file metadata references a missing opinion: "+file.id);directory=join(storage,"memos",String(opinion.memoId));}
+      else if(file.chatMessageId){const message:any=messages.get(String(file.chatMessageId));if(!message)throw new Error("JSON file metadata references a missing chat message: "+file.id);directory=join(storage,"chats",String(message.roomId));}
+      const path=join(directory,String(file.storageName));
+      if(!existsSync(path))throw new Error("Stored attachment is missing; JSON source was preserved: "+file.storageName);
+      const actual=BigInt(statSync(path).size);if(actual!==BigInt(file.size))throw new Error("Stored attachment size mismatch; JSON source was preserved: "+file.storageName);
+    }
+  }
   private async migrateJsonToSql(marker:Record<string,number>|null) {
     const client:any=this;
     if(marker) {
@@ -68,6 +83,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     }
     await this.json.initialize();
     const snapshot:any=await this.json.snapshot();
+    this.validateStoredFiles(snapshot);
     const jsonCounts=await this.json.modelCounts();
     const sqlBefore=await this.sqlCounts(client);
     if(this.hasRows(jsonCounts)&&this.hasRows(sqlBefore))throw new Error("Both JSON and MySQL contain data. Automatic merge is blocked to prevent overwriting or duplicating records; JSON source was preserved.");
