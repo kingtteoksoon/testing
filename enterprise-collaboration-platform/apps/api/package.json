@@ -28,15 +28,15 @@
     "prisma": "^6.19.0",
     "dotenv": "^16.4.7",
     "@nestjs/throttler": "^6.4.0",
-    "helmet": "^8.1.0"
+    "helmet": "^8.1.0",
+    "tsx": "^4.20.6"
   },
   "devDependencies": {
     "@nestjs/cli": "^11.0.0",
     "@types/express": "^5.0.0",
     "@types/node": "^22.0.0",
     "typescript": "^5.7.0",
-    "@types/multer": "^1.4.12",
-    "tsx": "^4.20.6"
+    "@types/multer": "^1.4.12"
   },
   "prisma": {
     "seed": "tsx ../../prisma/seed.ts"
