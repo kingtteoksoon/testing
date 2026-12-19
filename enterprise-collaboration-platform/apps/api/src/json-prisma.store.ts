@@ -231,7 +231,8 @@ export class JsonPrismaStore {
     if("updatedAt" in row)row.updatedAt=new Date();
   }
   private async createRow(s:State,m:string,data:Row):Promise<Row> {
-    const row:Row={...data};
+    const defaults:Record<string,Row>={user:{status:"PENDING",failedLoginAttempts:0,email:null,phone:null,lockedAt:null,withdrawnAt:null,withdrawnAnonymizedAt:null,departmentId:null,teamId:null},session:{idleExpiresAt:null},memo:{departmentId:null,deletedAt:null},approvalTemplate:{description:null,active:true,schema:null},approvalDocument:{templateId:null,status:"DRAFT",submittedAt:null,completedAt:null},chatRoom:{name:null,isGroup:true},calendarEvent:{description:null,departmentId:null,teamId:null,location:null},notification:{body:null,targetType:null,targetId:null,readAt:null},auditLog:{actorUserId:null,targetType:null,targetId:null,ipAddress:null,beforeData:null,afterData:null,requestData:null,retentionClass:"GENERAL"},systemErrorLog:{stack:null,ipAddress:null},idempotencyRecord:{userId:null,state:"PROCESSING",statusCode:null,response:null},storedFile:{memoId:null,opinionId:null,chatMessageId:null},memoForward:{},memoRecipient:{readAt:null},memoOpinion:{},approvalLine:{action:null,comment:null,actedAt:null},calendarReminder:{sentAt:new Date()}};
+    const row:Row={...(defaults[m]??{}),...data};
     const keyFields=composite[m];
     if(keyFields){for(const k of keyFields)if(row[k]===undefined)throw new Error(m+" composite key missing "+k);}
     else if(row[scalarIds[m]??"id"]===undefined)row[scalarIds[m]??"id"]=this.id(s,m);
@@ -251,6 +252,8 @@ export class JsonPrismaStore {
         for(const item of items){const target=this.table(s,rel.model).find(x=>this.keyMatches(rel.model,x,item));if(!target)throw new Error("Related record not found: "+rel.model);row[rel.local]=target[rel.foreign];}
       }
     }
+    const uniqueFields:Record<string,string[]>={user:["username","email","phone"],role:["code"],session:["tokenHash"],storedFile:["storageName"],idempotencyRecord:["key"],passwordResetToken:["tokenHash"]};
+    for(const field of uniqueFields[m]??[]){if(row[field]!==null&&row[field]!==undefined&&this.table(s,m).some(x=>x[field]===row[field]))throw new Error(m+" unique constraint failed: "+field);}
     const table=this.table(s,m);table.push(row);return row;
   }
   delegate(m:string) {

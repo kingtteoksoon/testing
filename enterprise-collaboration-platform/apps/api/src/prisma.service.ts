@@ -2,10 +2,15 @@ import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from "@nestjs/commo
 import { PrismaClient } from "@prisma/client";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { randomBytes, scryptSync } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { JsonPrismaStore } from "./json-prisma.store";
 
 const execFileAsync = promisify(execFile);
 export type StorageMode = "mysql" | "json";
+const modelDelegates = new Set(["user","session","role","userRole","department","team","teamMember","memo","memoRecipient","memoForward","memoOpinion","storedFile","approvalTemplate","approvalDocument","approvalLine","approvalHistory","chatRoom","chatMember","chatMessage","calendarEvent","notification","auditLog","systemSetting","calendarParticipant","calendarReminder","backupRecord","systemErrorLog","idempotencyRecord","verificationChallenge","passwordResetToken"]);
+const migrationOrder = ["role","department","team","user","userRole","session","teamMember","memo","memoRecipient","memoForward","memoOpinion","approvalTemplate","approvalDocument","approvalLine","approvalHistory","chatRoom","chatMember","chatMessage","storedFile","calendarEvent","calendarParticipant","calendarReminder","notification","auditLog","systemSetting","backupRecord","systemErrorLog","idempotencyRecord","verificationChallenge","passwordResetToken"];
 
 @Injectable()
 export class PrismaService extends PrismaClient implements OnModuleInit, OnModuleDestroy {
@@ -14,12 +19,13 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   private connected = false;
   private mode: StorageMode = "json";
   private startupError: string | null = null;
+  private readonly migrationMarker = join(process.env.STORAGE_DIR ?? "./storage","sql-primary.marker");
 
   constructor() {
     super();
     return new Proxy(this, {
       get: (target, property, receiver) => {
-        if (typeof property === "string" && models.has(property) && target.mode === "json") return target.json.delegate(property);
+        if (typeof property === "string" && modelDelegates.has(property) && target.mode === "json") return target.json.delegate(property);
         if (property === "$transaction" && target.mode === "json") return (work:any) => target.json.transaction(work);
         const value = Reflect.get(target, property, target);
         return typeof value === "function" ? value.bind(target) : value;
@@ -27,28 +33,93 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     });
   }
 
-  async onModuleInit() {
-    const requestedMode = (process.env.DATA_STORE ?? "auto").toLowerCase();
-    if (!["auto","json","mysql"].includes(requestedMode)) throw new Error("DATA_STORE must be auto, json, or mysql");
-    if (requestedMode === "json") {
-      await this.json.initialize();
-      this.mode="json";
-      this.logger.warn("Storage mode: encrypted JSON database.");
+  private passwordHash(value:string) {
+    const salt=randomBytes(16).toString("hex");
+    return salt+":"+scryptSync(value,salt,64).toString("hex");
+  }
+  private async seedJsonDefaults() {
+    const db=this.json.client();
+    for(const [code,name] of [["MEMBER","일반 회원"],["COMPANY_ADMIN","기업 관리자"],["DEPARTMENT_HEAD","부서장"],["TEAM_LEADER","팀장"],["SUPER_ADMIN","최고 관리자"],["SERVER_ADMIN","서버 관리자"]] as const) {
+      await db.role.upsert({where:{code},create:{code,name},update:{name}});
+    }
+    const provision=async(username:string|undefined,password:string|undefined,displayName:string,roleCode:"SUPER_ADMIN"|"SERVER_ADMIN")=>{
+      if(!username||!password)return;
+      if(password.length<14)throw new Error(roleCode+" bootstrap password must be at least 14 characters.");
+      const role=await db.role.findUnique({where:{code:roleCode}});
+      const user=await db.user.upsert({where:{username},create:{username,displayName,passwordHash:this.passwordHash(password),status:"APPROVED"},update:{}});
+      await db.userRole.upsert({where:{userId_roleId:{userId:user.id,roleId:role.id}},create:{userId:user.id,roleId:role.id},update:{}});
+    };
+    await provision(process.env.BOOTSTRAP_ADMIN_USERNAME,process.env.BOOTSTRAP_ADMIN_PASSWORD,process.env.BOOTSTRAP_ADMIN_NAME??"최고 관리자","SUPER_ADMIN");
+    await provision(process.env.BOOTSTRAP_SERVER_ADMIN_USERNAME,process.env.BOOTSTRAP_SERVER_ADMIN_PASSWORD,"서버 관리자","SERVER_ADMIN");
+    for(const name of ["일반 기안서","구매 요청서","업무 협조 요청서"])if(!(await db.approvalTemplate.findFirst({where:{name}})))await db.approvalTemplate.create({data:{name}});
+  }
+  private async sqlCounts(client:any=this) {
+    const pairs=await Promise.all(migrationOrder.map(async model=>[model,await client[model].count()] as const));
+    return Object.fromEntries(pairs) as Record<string,number>;
+  }
+  private hasRows(counts:Record<string,number>) { return Object.values(counts).some(x=>x>0); }
+  private async migrateJsonToSql(marker:Record<string,number>|null) {
+    const client:any=this;
+    if(marker) {
+      const current=await this.sqlCounts(client);
+      for(const [model,count] of Object.entries(marker))if((current[model]??0)<count)throw new Error("SQL primary verification failed for "+model+": expected at least "+count+", found "+(current[model]??0));
+      await this.json.deleteDatabaseAfterMigration();
       return;
+    }
+    await this.json.initialize();
+    const snapshot:any=await this.json.snapshot();
+    const jsonCounts=await this.json.modelCounts();
+    const sqlBefore=await this.sqlCounts(client);
+    if(this.hasRows(jsonCounts)&&this.hasRows(sqlBefore))throw new Error("Both JSON and MySQL contain data. Automatic merge is blocked to prevent overwriting or duplicating records; JSON source was preserved.");
+    if(this.hasRows(jsonCounts)) {
+      await client.$transaction(async(tx:any)=>{
+        for(const model of migrationOrder) {
+          const rows=snapshot.tables[model]??[];
+          if(rows.length)await tx[model].createMany({data:rows});
+        }
+        for(const model of migrationOrder) {
+          const actual=await tx[model].count();
+          if(actual!==(jsonCounts[model]??0))throw new Error("JSON→SQL verification failed for "+model+": expected "+(jsonCounts[model]??0)+", found "+actual);
+        }
+      });
+    }
+    await execFileAsync("npx",["prisma","db","seed","--schema","../../prisma/schema.prisma"],{cwd:process.cwd(),timeout:120000,maxBuffer:4*1024*1024});
+    const finalCounts=await this.sqlCounts(client);
+    for(const [model,count] of Object.entries(jsonCounts))if((finalCounts[model]??0)<count)throw new Error("Post-seed migration verification failed for "+model);
+    await mkdir(join(process.env.STORAGE_DIR??"./storage"),{recursive:true});
+    await writeFile(this.migrationMarker,JSON.stringify({version:1,counts:finalCounts,completedAt:new Date().toISOString()}),{mode:0o600});
+    await this.json.deleteDatabaseAfterMigration();
+  }
+  private async readMigrationMarker():Promise<Record<string,number>|null> {
+    try {
+      const parsed=JSON.parse(await readFile(this.migrationMarker,"utf8"));
+      if(parsed.version!==1||!parsed.counts||typeof parsed.counts!=="object")throw new Error("Invalid SQL primary marker");
+      return parsed.counts;
+    } catch(e:any) { if(e?.code==="ENOENT")return null; throw e; }
+  }
+
+  async onModuleInit() {
+    const requestedMode=(process.env.DATA_STORE??"auto").toLowerCase();
+    if(!["auto","json","mysql"].includes(requestedMode))throw new Error("DATA_STORE must be auto, json, or mysql");
+    const marker=await this.readMigrationMarker();
+    if(requestedMode==="json") {
+      if(marker)throw new Error("MySQL has previously become the primary data store and JSON data was migrated/deleted. Refusing to start an empty JSON database; restore MySQL or restore a verified backup.");
+      await this.json.initialize();this.mode="json";await this.seedJsonDefaults();
+      this.logger.warn("Storage mode: encrypted JSON database.");return;
     }
     try {
       await this.$connect();
       await execFileAsync("npx",["prisma","db","push","--schema","../../prisma/schema.prisma"],{cwd:process.cwd(),timeout:120000,maxBuffer:4*1024*1024});
-      await execFileAsync("npx",["prisma","db","seed","--schema","../../prisma/schema.prisma"],{cwd:process.cwd(),timeout:120000,maxBuffer:4*1024*1024});
-      await this.$queryRaw`SELECT 1`;
+      await this.migrateJsonToSql(marker);
       this.connected=true;this.mode="mysql";
-      this.logger.log("Storage mode: MySQL.");
+      this.logger.log("Storage mode: MySQL. JSON migration and verification completed before startup.");
     } catch(error:any) {
-      this.connected=false;this.startupError=String(error?.message??error).slice(0,500);
+      this.connected=false;this.startupError=String(error?.message??error).slice(0,700);
       try{await this.$disconnect();}catch{}
-      if(requestedMode==="mysql")throw new Error("DATA_STORE=mysql requested but initialization failed: "+this.startupError);
-      await this.json.initialize();this.mode="json";
-      this.logger.warn("MySQL unavailable; using encrypted JSON database. "+this.startupError);
+      if(marker)throw new Error("MySQL is the established primary store but is unavailable or failed verification. Refusing to start with empty JSON data. "+this.startupError);
+      if(requestedMode==="mysql")throw new Error("DATA_STORE=mysql requested but initialization/migration failed: "+this.startupError);
+      await this.json.initialize();this.mode="json";await this.seedJsonDefaults();
+      this.logger.warn("MySQL unavailable or migration was blocked; using the preserved JSON database. "+this.startupError);
     }
   }
   storageStatus(){return {mode:this.mode,connected:this.mode==="mysql"&&this.connected,startupError:this.startupError};}
@@ -61,4 +132,3 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   }
   async onModuleDestroy(){if(this.connected)await this.$disconnect();}
 }
-const models=new Set(["user","session","role","userRole","department","team","teamMember","memo","memoRecipient","memoForward","memoOpinion","storedFile","approvalTemplate","approvalDocument","approvalLine","approvalHistory","chatRoom","chatMember","chatMessage","calendarEvent","notification","auditLog","systemSetting","calendarParticipant","calendarReminder","backupRecord","systemErrorLog","idempotencyRecord","verificationChallenge","passwordResetToken"]);
