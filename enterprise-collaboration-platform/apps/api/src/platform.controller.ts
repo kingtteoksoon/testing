@@ -140,7 +140,7 @@ export class PlatformController {
     return memo;
   }
 
-  @Get("health") async health() { const database = await this.db.databaseAvailable(); const serverOutbox = await this.fallback.stats().catch(() => ({ enabled: false, pending: 0, conflicts: 0 })); return { status: "ok", service: "nexora-api", database: database ? "connected" : "disconnected", offlineMode: !database, serverOutbox, time: new Date().toISOString() }; }
+  @Get("health") async health() { const connected = await this.db.databaseAvailable(); const database = connected ? "mysql" : this.db.isJsonMode() ? "json" : "disconnected"; const serverOutbox = await this.fallback.stats().catch(() => ({ enabled: false, pending: 0, conflicts: 0 })); return { status: "ok", service: "nexora-api", database, offlineMode: database === "json", storage: this.db.storageStatus(), serverOutbox, time: new Date().toISOString() }; }
 
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @Post("auth/register") async register(@Body() b: any, @Req() req: Request) {

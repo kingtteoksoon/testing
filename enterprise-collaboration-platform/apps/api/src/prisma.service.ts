@@ -38,7 +38,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     return salt+":"+scryptSync(value,salt,64).toString("hex");
   }
   private async seedJsonDefaults() {
-    const db=this.json.client();
+    const db:any=this.json.client();
     for(const [code,name] of [["MEMBER","일반 회원"],["COMPANY_ADMIN","기업 관리자"],["DEPARTMENT_HEAD","부서장"],["TEAM_LEADER","팀장"],["SUPER_ADMIN","최고 관리자"],["SERVER_ADMIN","서버 관리자"]] as const) {
       await db.role.upsert({where:{code},create:{code,name},update:{name}});
     }

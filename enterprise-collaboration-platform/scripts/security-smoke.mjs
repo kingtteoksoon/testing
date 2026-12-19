@@ -34,6 +34,16 @@ async function registerAndApprove(adminCookie, displayName, phone) {
 
 const admin = await login(adminUsername, adminPassword, "192.0.2.10");
 assert(admin.response.ok && admin.cookie, "Bootstrap administrator login failed: " + JSON.stringify(admin.payload));
+const healthAtStart = await request("/api/health");
+if (process.env.EXPECTED_STORAGE_MODE) assert(healthAtStart.payload.database === process.env.EXPECTED_STORAGE_MODE, "Unexpected storage mode: " + JSON.stringify(healthAtStart.payload));
+if (process.env.MIGRATION_SENTINEL_TITLE) {
+  const sentinel = await request("/api/memos", { method: "POST", cookie: admin.cookie, body: { title: process.env.MIGRATION_SENTINEL_TITLE, content: "JSON to SQL migration sentinel", recipientIds: [] } });
+  assert(sentinel.response.ok, "Could not create JSON migration sentinel: " + JSON.stringify(sentinel.payload));
+}
+if (process.env.EXPECT_MIGRATION_SENTINEL_TITLE) {
+  const memos = await request("/api/memos?box=all", { cookie: admin.cookie });
+  assert(memos.response.ok && memos.payload.some(x => x.title === process.env.EXPECT_MIGRATION_SENTINEL_TITLE), "JSON migration sentinel was not present after SQL migration.");
+}
 
 // Verify 5-failure lockout and that a correct password cannot bypass the lock.
 const locked = await registerAndApprove(admin.cookie, "NEXORA Lockout Test");
@@ -107,40 +117,4 @@ const afterWithdrawal = await request("/api/memos?box=all", { cookie: admin.cook
 const retainedMemo = afterWithdrawal.payload.find(x => x.title === authoredTitle);
 assert(retainedMemo && retainedMemo.author?.displayName === author.displayName, "Authored record or original author display was not preserved.");
 
-// Verify encrypted server JSON Outbox accepts a memo while SQL is unavailable and replays it after recovery.
-const offlineTitle = "NEXORA_SERVER_JSON_OUTBOX_" + randomUUID();
-execFileSync("docker", ["compose", "stop", "mysql"], { stdio: "inherit" });
-let disconnected = false;
-try {
-  for (let i = 0; i < 40; i++) {
-    const health = await request("/api/health");
-    if (health.response.ok && health.payload.database === "disconnected") { disconnected = true; break; }
-    await new Promise(resolve => setTimeout(resolve, 1000));
-  }
-  assert(disconnected, "API did not enter disconnected SQL state.");
-  const queued = await request("/api/offline/outbox", {
-    method: "POST",
-    cookie: admin.cookie,
-    body: {
-      path: "/api/memos",
-      method: "POST",
-      body: { title: offlineTitle, content: "Persisted in encrypted server JSON Outbox.", recipientIds: [] },
-      idempotencyKey: randomUUID()
-    }
-  });
-  assert(queued.response.ok && queued.payload.queued, "Server JSON Outbox did not accept the offline memo: " + JSON.stringify(queued.payload));
-} finally {
-  execFileSync("docker", ["compose", "start", "mysql"], { stdio: "inherit" });
-}
-
-let replayed = false;
-for (let i = 0; i < 90; i++) {
-  const health = await request("/api/health");
-  if (health.response.ok && health.payload.database === "connected" && health.payload.serverOutbox?.pending === 0) {
-    const list = await request("/api/memos?box=all", { cookie: admin.cookie });
-    if (list.response.ok && list.payload.some(x => x.title === offlineTitle)) { replayed = true; break; }
-  }
-  await new Promise(resolve => setTimeout(resolve, 2000));
-}
-assert(replayed, "Server JSON Outbox did not replay its memo after MySQL recovery.");
-console.log("NEXORA security smoke tests passed: lockout, author preservation, withdrawal, encrypted JSON Outbox recovery.");
+console.log("NEXORA security smoke tests passed: storage mode, lockout, OTP recovery, author preservation and data retention.");

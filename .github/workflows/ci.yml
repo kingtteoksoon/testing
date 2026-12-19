@@ -76,21 +76,27 @@ jobs:
           response=""
           for attempt in $(seq 1 45); do
             response="$(curl -fsS http://127.0.0.1:4000/api/health || true)"
-            if echo "$response" | grep -q '"database":"disconnected"'; then break; fi
+            if echo "$response" | grep -q '"database":"json"'; then break; fi
             sleep 2
           done
           echo "$response"
-          echo "$response" | grep -q '"database":"disconnected"'
+          echo "$response" | grep -q '"database":"json"'
+          node scripts/security-smoke.mjs
           docker compose up -d mysql
+          for attempt in $(seq 1 60); do
+            if docker compose exec -T mysql mysqladmin ping -h 127.0.0.1 -uroot -p"$MYSQL_ROOT_PASSWORD" --silent; then break; fi
+            sleep 2
+          done
+          docker compose restart api
           response=""
           for attempt in $(seq 1 60); do
             response="$(curl -fsS http://127.0.0.1:4000/api/health || true)"
-            if echo "$response" | grep -q '"database":"connected"'; then break; fi
+            if echo "$response" | grep -q '"database":"mysql"'; then break; fi
             sleep 3
           done
           echo "$response"
-          echo "$response" | grep -q '"database":"connected"'
-          node scripts/security-smoke.mjs
+          echo "$response" | grep -q '"database":"mysql"'
+          EXPECTED_STORAGE_MODE=mysql EXPECT_MIGRATION_SENTINEL_TITLE=NEXORA_JSON_MIGRATION_SENTINEL node scripts/security-smoke.mjs
         env:
           MYSQL_ROOT_PASSWORD: ci-root-password
           MYSQL_PASSWORD: ci-app-password
